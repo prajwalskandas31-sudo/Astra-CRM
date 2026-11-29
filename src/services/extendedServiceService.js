@@ -10,8 +10,8 @@ const json = async (path, options) => (await backendFetch(path, options)).json()
 export const loadExtendedService = (limit = null) =>
   json(`/extended-service${limit === null ? '' : `?limit=${encodeURIComponent(limit)}`}`);
 
-export const assignExtendedService = ({ clientKey, serviceId, limit }) =>
-  json('/extended-service/assign', { method: 'POST', body: JSON.stringify({ clientKey, serviceId, limit }) });
+export const assignExtendedService = ({ clientKey, serviceId, limit, serviceTenure = '' }) =>
+  json('/extended-service/assign', { method: 'POST', body: JSON.stringify({ clientKey, serviceId, limit, serviceTenure }) });
 
 export const resendExtendedServiceInvoice = (assignmentId) =>
   json(`/extended-service/assignments/${encodeURIComponent(assignmentId)}/resend`, { method: 'POST' });

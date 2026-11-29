@@ -21,13 +21,13 @@ from pydantic import BaseModel
 
 try:
     from backend import store, invoice
-    from backend.auth import get_current_user, verify_password, check_not_locked, record_failure, clear_failures
+    from backend.auth import get_current_user, verify_password, check_not_locked, record_failure, clear_failures, ensure_can_download
     from backend.old_client_review import REVIEWS, INVOICE_PDFS
     from backend.sync import INDIAN_STATES
 except ImportError:
     import store
     import invoice
-    from auth import get_current_user, verify_password, check_not_locked, record_failure, clear_failures
+    from auth import get_current_user, verify_password, check_not_locked, record_failure, clear_failures, ensure_can_download
     from old_client_review import REVIEWS, INVOICE_PDFS
     from sync import INDIAN_STATES
 
@@ -652,6 +652,7 @@ def _attachment(name: str) -> dict:
 
 @router.get("/invoices/{review_id}/pdf")
 def download_invoice(review_id: str, current_user: dict = Depends(require_access)):
+    ensure_can_download(current_user)
     review = store.get(REVIEWS, review_id) if re.fullmatch(r"[0-9a-f]{64}", review_id or "") else None
     if not review or review.get("status") != "approved" or not review.get("invoiceNumber"):
         raise HTTPException(status_code=404, detail="Invoice not found.")

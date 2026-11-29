@@ -33,11 +33,11 @@ from pydantic import BaseModel, Field
 
 try:
     from backend import store, broadcasts
-    from backend.auth import require_roles, ADMIN_ROLES
+    from backend.auth import require_roles, ADMIN_ROLES, require_feature
 except ImportError:
     import store
     import broadcasts
-    from auth import require_roles, ADMIN_ROLES
+    from auth import require_roles, ADMIN_ROLES, require_feature
 
 log = logging.getLogger("reports")
 router = APIRouter(tags=["reports"])
@@ -1005,7 +1005,7 @@ def _attachment(data: bytes, name: str, media_type: str) -> Response:
 
 
 @router.get("/api/reports")
-def list_reports(current_user: dict = Depends(require_roles(ADMIN_ROLES))):
+def list_reports(current_user: dict = Depends(require_feature("research-reports"))):
     cfg = settings()
     session, saved = upstox_session(), analytics_token()
     stored = store.get_value(UPSTOX_ANALYTICS) or {}
@@ -1031,7 +1031,7 @@ def list_reports(current_user: dict = Depends(require_roles(ADMIN_ROLES))):
 
 
 @router.post("/api/reports/generate-today")
-def generate_today(current_user: dict = Depends(require_roles(ADMIN_ROLES))):
+def generate_today(current_user: dict = Depends(require_feature("research-reports"))):
     """The button: a report for every call posted today in any of the Telegram bots."""
     summary = queue_day(now_ist().date())
     ensure_processing()
@@ -1060,7 +1060,7 @@ def download_report(report_id: str, current_user: dict = Depends(require_roles(A
 
 
 @router.post("/api/reports/{report_id}/retry")
-def retry_report(report_id: str, current_user: dict = Depends(require_roles(ADMIN_ROLES))):
+def retry_report(report_id: str, current_user: dict = Depends(require_feature("research-reports"))):
     with store.transaction():
         record = store.get(REPORTS, report_id)
         if not record:

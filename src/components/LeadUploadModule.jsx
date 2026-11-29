@@ -18,8 +18,11 @@ import {
   Search,
   FileText
 } from 'lucide-react';
+import { useCanDownload } from '../lib/downloadAccess';
+import { readLeadFile, isLeadFile, parseCsvLine, normalizeHeader, LEAD_FILE_ACCEPT } from '../lib/leadFile';
 
 export const LeadUploadModule = () => {
+  const canDownload = useCanDownload();
   const { 
     leads = [], 
     addLead, 
@@ -100,7 +103,7 @@ export const LeadUploadModule = () => {
       return;
     }
 
-    const lines = masterInputText.trim().split('\n').filter(l => l.trim().length > 0);
+    const lines = masterInputText.replace(/^﻿/, '').trim().split(/\r\n|\n|\r/).filter(l => l.replace(/,/g, '').trim().length > 0);
     if (lines.length < 1) {
       setMasterError('Invalid File Format');
       showToast('Invalid File Format', 'error');
@@ -108,7 +111,7 @@ export const LeadUploadModule = () => {
     }
 
     // Strict Order Validation: 1) CONTACT NAME, 2) CONTACT NUMBER, 3) LANGUAGE
-    const headerCols = lines[0].split(',').map(c => c.trim().toUpperCase());
+    const headerCols = parseCsvLine(lines[0]).map(normalizeHeader);
     if (headerCols.length < 3 || headerCols[0] !== 'CONTACT NAME' || headerCols[1] !== 'CONTACT NUMBER' || headerCols[2] !== 'LANGUAGE') {
       setMasterError('Invalid File Format: Headers must strictly follow 1) CONTACT NAME, 2) CONTACT NUMBER, 3) LANGUAGE');
       showToast('Invalid File Format', 'error');
@@ -117,7 +120,7 @@ export const LeadUploadModule = () => {
 
     const newRecords = [];
     for (let i = 1; i < lines.length; i++) {
-      const parts = lines[i].split(',').map(p => p.trim());
+      const parts = parseCsvLine(lines[i]);
       if (parts.length >= 2 && parts[0] && parts[1]) {
         newRecords.push({
           contactPerson: parts[0],
@@ -139,83 +142,39 @@ export const LeadUploadModule = () => {
   };
 
   // ==========================================
-  // HANDLER: CSV File Upload for Bulk Upload
+  // HANDLER: Lead file upload (.csv, .xlsx, .xls) for Bulk Upload
+  // Both buttons accept every format and read it the same way (src/lib/leadFile.js), so a file is never
+  // refused or misread depending on which button was used or how Excel saved it.
   // ==========================================
-  const handleCsvFileUpload = (e) => {
-    const file = e.target.files[0];
+  const handleLeadFileUpload = async (e) => {
+    const input = e.target;
+    const file = input.files && input.files[0];
+    // Reset straight away so choosing the same file again always fires a fresh upload
+    input.value = '';
     if (!file) return;
-
-    if (!file.name.toLowerCase().endsWith('.csv')) {
-      showToast('Invalid file type. Please upload a .csv file only.', 'error');
-      e.target.value = '';
+    if (!isLeadFile(file.name)) {
+      showToast('Unsupported file. Upload a .csv, .xlsx or .xls file.', 'error');
       return;
     }
-
-    setCsvFileName(file.name);
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      const text = evt.target.result;
-      setBulkInputText(text);
+    try {
+      const csvContent = await readLeadFile(file);
+      const isCsv = file.name.toLowerCase().endsWith('.csv');
+      setCsvFileName(isCsv ? file.name : '');
+      setExcelFileName(isCsv ? '' : file.name);
+      setBulkInputText(csvContent);
       setBulkError('');
-      showToast(`CSV file "${file.name}" loaded successfully. Review and click Process.`, 'success');
-    };
-    reader.onerror = () => {
-      showToast('Failed to read the CSV file. Please try again.', 'error');
+      setUploadResult(null);
+      showToast(`"${file.name}" loaded (${csvContent.split('\n').length - 1} row(s)). Review and click Process.`, 'success');
+    } catch (err) {
+      console.error('Lead file upload failed:', err);
       setCsvFileName('');
-    };
-    reader.readAsText(file);
-    // Reset file input so same file can be re-uploaded
-    e.target.value = '';
-  };
-
-  // ==========================================
-  // HANDLER: Excel (.xlxs, .xlsx, .xls) File Upload for Bulk Upload
-  // ==========================================
-  const handleExcelFileUpload = (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-
-    const lowerName = file.name.toLowerCase();
-    const isValid = lowerName.endsWith('.xlsx') || lowerName.endsWith('.xlxs') || lowerName.endsWith('.xls');
-    if (!isValid) {
-      showToast('Invalid file format. Please upload an Excel file (.xlsx or .xls).', 'error');
-      e.target.value = '';
-      return;
-    }
-
-    setExcelFileName(file.name);
-    setCsvFileName('');
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      try {
-        const data = new Uint8Array(evt.target.result);
-        const workbook = XLSX.read(data, { type: 'array' });
-        const firstSheetName = workbook.SheetNames[0];
-        if (!firstSheetName) {
-          showToast('Workbook contains no readable sheets.', 'error');
-          return;
-        }
-        const worksheet = workbook.Sheets[firstSheetName];
-        const csvContent = XLSX.utils.sheet_to_csv(worksheet, { blankrows: false });
-        if (!csvContent || !csvContent.trim()) {
-          showToast('Uploaded spreadsheet is empty.', 'warning');
-          return;
-        }
-        setBulkInputText(csvContent.trim());
-        setBulkError('');
-        showToast(`Excel file "${file.name}" loaded successfully. Review and click Process.`, 'success');
-      } catch (err) {
-        console.error('Error reading Excel file:', err);
-        showToast('Failed to parse Excel file. Please ensure it is a valid spreadsheet.', 'error');
-      }
-    };
-    reader.onerror = () => {
-      showToast('Failed to read the Excel file.', 'error');
       setExcelFileName('');
-    };
-    reader.readAsArrayBuffer(file);
-    e.target.value = '';
+      showToast(err.message || 'The file could not be read.', 'error');
+    }
   };
+
+  const handleCsvFileUpload = handleLeadFileUpload;
+  const handleExcelFileUpload = handleLeadFileUpload;
 
   // ==========================================
   // HANDLER: Bulk Upload (Super Admin)
@@ -229,7 +188,7 @@ export const LeadUploadModule = () => {
       return;
     }
 
-    const lines = bulkInputText.trim().split('\n').filter(l => l.trim().length > 0);
+    const lines = bulkInputText.replace(/^\uFEFF/, '').trim().split(/\r\n|\n|\r/).filter(l => l.replace(/,/g, '').trim().length > 0);
     if (lines.length < 1) {
       setBulkError('Invalid File Format');
       showToast('Invalid File Format', 'error');
@@ -237,7 +196,7 @@ export const LeadUploadModule = () => {
     }
 
     // Strict Order Validation: 1) CONTACT NAME, 2) CONTACT NUMBER, 3) LANGUAGE
-    const headerCols = lines[0].split(',').map(c => c.trim().toUpperCase());
+    const headerCols = parseCsvLine(lines[0]).map(normalizeHeader);
     if (headerCols.length < 3 || headerCols[0] !== 'CONTACT NAME' || headerCols[1] !== 'CONTACT NUMBER' || headerCols[2] !== 'LANGUAGE') {
       setBulkError('Invalid File Format: Column order must strictly follow 1) CONTACT NAME, 2) CONTACT NUMBER, 3) LANGUAGE');
       showToast('Invalid File Format', 'error');
@@ -258,7 +217,7 @@ export const LeadUploadModule = () => {
     } catch (e) {}
 
     for (let i = 1; i < lines.length; i++) {
-      const parts = lines[i].split(',').map(p => p.trim());
+      const parts = parseCsvLine(lines[i]);
       const name = parts[0] || ''; // NAME is optional
       const phone = parts[1];
       const lang = parts[2];
@@ -762,7 +721,7 @@ export const LeadUploadModule = () => {
                 <input
                   ref={csvFileInputRef}
                   type="file"
-                  accept=".csv"
+                  accept={LEAD_FILE_ACCEPT}
                   onChange={handleCsvFileUpload}
                   style={{ display: 'none' }}
                   id="bulk-csv-file-input"
@@ -770,7 +729,7 @@ export const LeadUploadModule = () => {
                 <input
                   ref={excelFileInputRef}
                   type="file"
-                  accept=".xlsx,.xlxs,.xls"
+                  accept={LEAD_FILE_ACCEPT}
                   onChange={handleExcelFileUpload}
                   style={{ display: 'none' }}
                   id="bulk-excel-file-input"
@@ -876,18 +835,20 @@ export const LeadUploadModule = () => {
                       <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '4px 0 14px 0' }}>Added with status 'New Lead'</p>
                     </div>
 
-                    <button
-                      className="btn-secondary"
-                      disabled={uploadResult.successCount === 0}
-                      onClick={() => downloadCSV(
-                        'Successful_Leads.csv',
-                        ['CONTACT NAME', 'CONTACT NUMBER', 'LANGUAGE', 'DISPOSITION'],
-                        uploadResult.successful.map(s => [s.contactPerson, s.phone, s.language, 'New Lead'])
-                      )}
-                      style={{ fontSize: '0.78rem', width: '100%', justifyContent: 'center', color: uploadResult.successCount > 0 ? '#10b981' : 'inherit', borderColor: uploadResult.successCount > 0 ? 'rgba(16, 185, 129, 0.4)' : undefined }}
-                    >
-                      <Download size={13} /> Download ({uploadResult.successCount})
-                    </button>
+                    {canDownload && (
+                      <button
+                        className="btn-secondary"
+                        disabled={uploadResult.successCount === 0}
+                        onClick={() => downloadCSV(
+                          'Successful_Leads.csv',
+                          ['CONTACT NAME', 'CONTACT NUMBER', 'LANGUAGE', 'DISPOSITION'],
+                          uploadResult.successful.map(s => [s.contactPerson, s.phone, s.language, 'New Lead'])
+                        )}
+                        style={{ fontSize: '0.78rem', width: '100%', justifyContent: 'center', color: uploadResult.successCount > 0 ? '#10b981' : 'inherit', borderColor: uploadResult.successCount > 0 ? 'rgba(16, 185, 129, 0.4)' : undefined }}
+                      >
+                        <Download size={13} /> Download ({uploadResult.successCount})
+                      </button>
+                    )}
                   </div>
 
                   {/* DUPLICATE LEADS */}
@@ -908,18 +869,20 @@ export const LeadUploadModule = () => {
                       <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '4px 0 14px 0' }}>Merged/Deleted from upload</p>
                     </div>
 
-                    <button
-                      className="btn-secondary"
-                      disabled={uploadResult.duplicateCount === 0}
-                      onClick={() => downloadCSV(
-                        'Duplicate_Leads.csv',
-                        ['CONTACT NAME', 'CONTACT NUMBER', 'LANGUAGE', 'REASON'],
-                        uploadResult.duplicates.map(d => [d.contactPerson, d.phone, d.language, d.reason])
-                      )}
-                      style={{ fontSize: '0.78rem', width: '100%', justifyContent: 'center', color: uploadResult.duplicateCount > 0 ? '#f59e0b' : 'inherit', borderColor: uploadResult.duplicateCount > 0 ? 'rgba(245, 158, 11, 0.4)' : undefined }}
-                    >
-                      <Download size={13} /> Download ({uploadResult.duplicateCount})
-                    </button>
+                    {canDownload && (
+                      <button
+                        className="btn-secondary"
+                        disabled={uploadResult.duplicateCount === 0}
+                        onClick={() => downloadCSV(
+                          'Duplicate_Leads.csv',
+                          ['CONTACT NAME', 'CONTACT NUMBER', 'LANGUAGE', 'REASON'],
+                          uploadResult.duplicates.map(d => [d.contactPerson, d.phone, d.language, d.reason])
+                        )}
+                        style={{ fontSize: '0.78rem', width: '100%', justifyContent: 'center', color: uploadResult.duplicateCount > 0 ? '#f59e0b' : 'inherit', borderColor: uploadResult.duplicateCount > 0 ? 'rgba(245, 158, 11, 0.4)' : undefined }}
+                      >
+                        <Download size={13} /> Download ({uploadResult.duplicateCount})
+                      </button>
+                    )}
                   </div>
 
                   {/* FAILED LEADS */}
@@ -940,18 +903,20 @@ export const LeadUploadModule = () => {
                       <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '4px 0 14px 0' }}>Missing required row data</p>
                     </div>
 
-                    <button
-                      className="btn-secondary"
-                      disabled={uploadResult.failedCount === 0}
-                      onClick={() => downloadCSV(
-                        'Failed_Leads.csv',
-                        ['ROW', 'CONTACT NAME', 'CONTACT NUMBER', 'LANGUAGE', 'FAILURE REASON'],
-                        uploadResult.failed.map(f => [f.row, f.contactPerson, f.phone, f.language, f.reason])
-                      )}
-                      style={{ fontSize: '0.78rem', width: '100%', justifyContent: 'center', color: uploadResult.failedCount > 0 ? '#ef4444' : 'inherit', borderColor: uploadResult.failedCount > 0 ? 'rgba(239, 68, 68, 0.4)' : undefined }}
-                    >
-                      <Download size={13} /> Download ({uploadResult.failedCount})
-                    </button>
+                    {canDownload && (
+                      <button
+                        className="btn-secondary"
+                        disabled={uploadResult.failedCount === 0}
+                        onClick={() => downloadCSV(
+                          'Failed_Leads.csv',
+                          ['ROW', 'CONTACT NAME', 'CONTACT NUMBER', 'LANGUAGE', 'FAILURE REASON'],
+                          uploadResult.failed.map(f => [f.row, f.contactPerson, f.phone, f.language, f.reason])
+                        )}
+                        style={{ fontSize: '0.78rem', width: '100%', justifyContent: 'center', color: uploadResult.failedCount > 0 ? '#ef4444' : 'inherit', borderColor: uploadResult.failedCount > 0 ? 'rgba(239, 68, 68, 0.4)' : undefined }}
+                      >
+                        <Download size={13} /> Download ({uploadResult.failedCount})
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1215,9 +1180,11 @@ export const LeadUploadModule = () => {
                 </p>
               </div>
 
-              <button className="btn-primary" onClick={handleDownloadPDFReport}>
-                <Download size={15} /> Download PDF Report
-              </button>
+              {canDownload && (
+                <button className="btn-primary" onClick={handleDownloadPDFReport}>
+                  <Download size={15} /> Download PDF Report
+                </button>
+              )}
             </div>
 
             {/* Overview Summary Badges */}

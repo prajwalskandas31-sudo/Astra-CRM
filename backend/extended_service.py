@@ -28,13 +28,13 @@ from pydantic import BaseModel, Field
 
 try:
     from backend import store, invoice, email_kit, salary
-    from backend.auth import get_current_user
+    from backend.auth import get_current_user, ensure_can_download
 except ImportError:
     import store
     import invoice
     import email_kit
     import salary
-    from auth import get_current_user
+    from auth import get_current_user, ensure_can_download
 
 
 FEATURE_ID = "extended-service"
@@ -206,10 +206,29 @@ def overview(limit: Optional[float] = Query(None, ge=0, le=MAX_LIMIT), current_u
 # ==========================================
 # Assigning a service
 # ==========================================
+# The Service Tenure options of the Client Information page (SERVICE_TENURES in ClientInformationModal.jsx)
+SERVICE_TENURES = ("Demo", "1 Month", "2 Months", "3 Months", "4 Months", "5 Months", "6 Months", "7 Months",
+                   "8 Months", "9 Months", "10 Months", "11 Months", "12 Months")
+
+
+def chosen_tenure(value: Optional[str]) -> str:
+    """The tenure picked under the service name, as one of SERVICE_TENURES; "" when none was picked."""
+    text = " ".join(str(value or "").split())
+    if not text:
+        return ""
+    match = next((t for t in SERVICE_TENURES if t.lower() == text.lower()), None)
+    if not match:
+        raise HTTPException(status_code=400, detail=f"Service Tenure must be one of: {', '.join(SERVICE_TENURES)}.")
+    return match
+
+
 class Assign(BaseModel):
     clientKey: str = Field(..., max_length=30)
     serviceId: str = Field(..., max_length=80)
     limit: float = Field(..., ge=0, le=MAX_LIMIT)
+    # Picked under the Service Name; the service then runs this long from today. Older pages send none:
+    # the client's current tenure and end date are kept, as before.
+    serviceTenure: Optional[str] = Field("", max_length=30)
 
 
 def _service(service_id: str) -> dict:
@@ -238,9 +257,13 @@ def _segments(service_name: str) -> list:
     return list(SERVICE_SEGMENTS.get(" ".join(str(service_name or "").split()).lower(), []))
 
 
-def _paid_record(sale: dict, details: dict, service: dict, current: Optional[dict], today: date, who: str) -> dict:
-    tenure = (current or {}).get("serviceTenure") or details.get("serviceTenure") or ""
-    if current and current.get("serviceEndDate") and current["serviceEndDate"] > today.isoformat():
+def _paid_record(sale: dict, details: dict, service: dict, current: Optional[dict], today: date, who: str,
+                 tenure_choice: str = "") -> dict:
+    tenure = tenure_choice or (current or {}).get("serviceTenure") or details.get("serviceTenure") or ""
+    if tenure_choice:
+        computed = _service_end(today, tenure_choice)
+        end = computed.isoformat() if computed else None
+    elif current and current.get("serviceEndDate") and current["serviceEndDate"] > today.isoformat():
         end = current["serviceEndDate"]
     else:
         computed = _service_end(today, tenure)
@@ -339,12 +362,13 @@ def assign(req: Assign, current_user: dict = Depends(require_access)):
     if not client:
         raise HTTPException(status_code=404, detail="This client's paid Net Value over the last 12 months is not above the limit.")
     service = _service(req.serviceId)
+    tenure_choice = chosen_tenure(req.serviceTenure)
     sale = store.get("sales", client["latestSaleId"]) or {}
     details = _info(sale)
     today = today_ist()
     who = current_user.get("name") or current_user.get("email") or ""
     current = _current_paid(req.clientKey, today)
-    paid = _paid_record(sale, details, service, current, today, who)
+    paid = _paid_record(sale, details, service, current, today, who, tenure_choice)
     inv_details = _invoice_details(details, service, paid["serviceTenure"])
     branch, _ = invoice.branch_code_for(sale.get("submittedByUserId"))
     now = datetime.now(timezone.utc)
@@ -378,6 +402,7 @@ def resend(assignment_id: str, current_user: dict = Depends(require_access)):
 
 @router.get("/assignments/{assignment_id}/pdf")
 def download(assignment_id: str, current_user: dict = Depends(require_access)):
+    ensure_can_download(current_user)
     record = store.get(ASSIGNMENTS, assignment_id) if ID_RE.fullmatch(assignment_id or "") else None
     stored = store.get(FILES, assignment_id) if record else None
     if not stored or not stored.get("data"):

@@ -7,6 +7,7 @@ import {
   getEmailFailures, scanEmailBounces, markEmailFailureReviewed, unmarkEmailFailureReviewed
 } from '../services/emailService';
 import { promptAsync } from './ConfirmDialog';
+import { useCanDownload } from '../lib/downloadAccess';
 
 const btn = { display: 'inline-flex', alignItems: 'center', gap: '6px' };
 // The mailbox is re-read automatically when the last check is older than this
@@ -42,6 +43,7 @@ const Pill = ({ kind }) => {
  * (refused by the mail server, no valid Email ID, or bounced back into the sender mailbox).
  */
 export const EmailFailuresReport = () => {
+  const canDownload = useCanDownload();
   const { showToast } = useToast();
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
@@ -156,9 +158,11 @@ export const EmailFailuresReport = () => {
           <button type="button" className="btn-secondary" style={btn} onClick={() => scan(false)} disabled={scanning}>
             <RefreshCw size={14} className={scanning ? 'spin' : ''} /> {scanning ? 'Checking mailbox…' : 'Check mailbox for bounces'}
           </button>
-          <button type="button" className="btn-secondary" style={btn} onClick={exportExcel} disabled={!rows.length}>
-            <Download size={14} /> Excel
-          </button>
+          {canDownload && (
+            <button type="button" className="btn-secondary" style={btn} onClick={exportExcel} disabled={!rows.length}>
+              <Download size={14} /> Excel
+            </button>
+          )}
         </div>
       </div>
 

@@ -79,7 +79,9 @@ def test_feature_access_grant_is_scoped_to_own_team(crm, kra, monkeypatch):
     other = crm.client.post("/api/kra/sales/SL-kra-2/trigger", headers=bearer(crm.token(ADMIN))).json()
     mine = crm.client.get("/api/kra/records", headers=h).json()["records"]
     assert [r["saleId"] for r in mine] == ["SL-kra-1"]
-    assert crm.client.get(f"/api/kra/records/{other['id']}/pdf", headers=h).status_code == 404
+    # Downloads are Admin / Super Admin only: the Team Leader views the list but gets no KRA file, theirs or not
+    assert crm.client.get(f"/api/kra/records/{mine[0]['id']}/pdf", headers=h).status_code == 403
+    assert crm.client.get(f"/api/kra/records/{other['id']}/pdf", headers=h).status_code == 403
 
 
 def test_feature_access_can_switch_admin_off(crm, kra):

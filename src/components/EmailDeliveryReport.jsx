@@ -4,6 +4,7 @@ import { tableSheet, writeReport } from '../lib/reportExcel';
 import { useToast } from './ToastNotification';
 import { FileSpreadsheet, Download, RefreshCw, Search, AlertCircle } from 'lucide-react';
 import { getEmailDeliveryReport } from '../services/emailService';
+import { useCanDownload } from '../lib/downloadAccess';
 
 const btn = { display: 'inline-flex', alignItems: 'center', gap: '6px' };
 const when = (iso) => (iso ? new Date(iso).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '—');
@@ -54,6 +55,7 @@ export const buildDeliveryWorkbook = (rows) => {
  * other client emails the CRM sends) in one list, per client and email, exported as one Excel file.
  */
 export const EmailDeliveryReport = () => {
+  const canDownload = useCanDownload();
   const { showToast } = useToast();
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
@@ -106,9 +108,11 @@ export const EmailDeliveryReport = () => {
           <button type="button" className="btn-secondary" style={btn} onClick={load} disabled={loading}>
             <RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh
           </button>
-          <button type="button" className="btn-primary" style={btn} onClick={exportExcel} disabled={!data?.rows?.length}>
-            <Download size={14} /> Export Excel
-          </button>
+          {canDownload && (
+            <button type="button" className="btn-primary" style={btn} onClick={exportExcel} disabled={!data?.rows?.length}>
+              <Download size={14} /> Export Excel
+            </button>
+          )}
         </div>
       </div>
 

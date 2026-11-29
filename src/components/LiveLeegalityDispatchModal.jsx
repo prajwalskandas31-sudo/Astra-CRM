@@ -17,6 +17,7 @@ import {
   AlertTriangle,
   PenTool
 } from 'lucide-react';
+import { useCanDownload } from '../lib/downloadAccess';
 
 const POLL_INTERVAL_MS = 20000;
 
@@ -56,6 +57,7 @@ export const LiveLeegalityDispatchModal = ({
   sale,
   dispatchResult
 }) => {
+  const canDownload = useCanDownload();
   const { refreshESignStatus } = useCRM();
   const { showToast } = useToast();
 
@@ -362,12 +364,16 @@ export const LiveLeegalityDispatchModal = ({
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
             {isCompleted && (
               <>
-                <button type="button" className="btn-secondary" onClick={() => handleDownload('audit-trail')} disabled={!!downloading} style={{ padding: '8px 14px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <FileText size={14} /> {downloading === 'audit-trail' ? 'Downloading…' : 'Audit Trail'}
-                </button>
-                <button type="button" onClick={() => handleDownload('signed-pdf')} disabled={!!downloading} style={{ padding: '8px 16px', borderRadius: '8px', background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)', color: '#fff', border: 'none', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <Download size={14} /> {downloading === 'signed-pdf' ? 'Downloading…' : 'Signed Agreement'}
-                </button>
+                {canDownload && (
+                  <button type="button" className="btn-secondary" onClick={() => handleDownload('audit-trail')} disabled={!!downloading} style={{ padding: '8px 14px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <FileText size={14} /> {downloading === 'audit-trail' ? 'Downloading…' : 'Audit Trail'}
+                  </button>
+                )}
+                {canDownload && (
+                  <button type="button" onClick={() => handleDownload('signed-pdf')} disabled={!!downloading} style={{ padding: '8px 16px', borderRadius: '8px', background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)', color: '#fff', border: 'none', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Download size={14} /> {downloading === 'signed-pdf' ? 'Downloading…' : 'Signed Agreement'}
+                  </button>
+                )}
               </>
             )}
             <button type="button" className="btn-secondary" onClick={onClose} style={{ padding: '8px 16px', fontSize: '0.82rem' }}>

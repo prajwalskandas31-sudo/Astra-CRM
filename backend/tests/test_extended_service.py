@@ -96,6 +96,26 @@ def test_assign_puts_the_service_live_invoices_and_emails_it(ext):
     assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
 
 
+def test_chosen_service_tenure_runs_from_today_and_is_invoiced(ext):
+    crm, mails = ext
+    res = crm.client.post("/api/extended-service/assign", headers=bearer(crm.token(SA)),
+                          json={"clientKey": f"pan:{PAN}", "serviceId": "srv-cash", "limit": 50000, "serviceTenure": "1 month"})
+    assert res.status_code == 200, res.text
+    a = res.json()
+    paid = crm.store.get("paidClients", a["paidId"])
+    assert paid["serviceTenure"] == "1 Month" and a["serviceTenure"] == "1 Month"
+    # One month from today, not the end of the client's current e-Sign period
+    assert paid["serviceStartDate"] == date.today().isoformat()
+    assert date.fromisoformat(paid["serviceEndDate"]) < date.today() + timedelta(days=40)
+
+
+def test_unknown_service_tenure_is_refused(ext):
+    crm, _ = ext
+    res = crm.client.post("/api/extended-service/assign", headers=bearer(crm.token(SA)),
+                          json={"clientKey": f"pan:{PAN}", "serviceId": "srv-cash", "limit": 50000, "serviceTenure": "5 Years"})
+    assert res.status_code == 400 and "Service Tenure" in res.json()["detail"]
+
+
 def test_service_needs_a_value_and_client_must_qualify(ext):
     crm, _ = ext
     tok = bearer(crm.token(SA))

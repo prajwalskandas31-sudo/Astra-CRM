@@ -14,6 +14,7 @@ import {
   AlertTriangle, Copy, Eye, EyeOff
 } from 'lucide-react';
 import { confirmAsync } from './ConfirmDialog';
+import { useCanDownload } from '../lib/downloadAccess';
 
 // RA Monthly Compliance Tracker (backend/ra_compliance.py; sheets and status rules in src/lib/raCompliance.js).
 // The Dashboard plus 17 input sheets from the client's workbook. Everything typed is kept per month;
@@ -327,6 +328,7 @@ const Dashboard = ({ month, details, profile, onDetail, summary, clientCount, on
 // ─── The block ────────────────────────────────────────────────────────────────
 
 export const RaComplianceBlock = () => {
+  const canDownload = useCanDownload();
   const { companyProfile } = useCRM();
   const { showToast } = useToast();
   const [month, setMonth] = useState(currentMonth);
@@ -566,9 +568,11 @@ export const RaComplianceBlock = () => {
         <button type="button" className="btn-primary" style={btn} disabled={!dirty || saving} onClick={save}>
           {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Save{dirty ? ` (${dirtySheets.length})` : ''}
         </button>
-        <button type="button" className="btn-secondary" style={btn} onClick={downloadExcel} title="Dashboard and all 17 sheets for this month">
-          <FileSpreadsheet size={14} /> Download Excel
-        </button>
+        {canDownload && (
+          <button type="button" className="btn-secondary" style={btn} onClick={downloadExcel} title="Dashboard and all 17 sheets for this month">
+            <FileSpreadsheet size={14} /> Download Excel
+          </button>
+        )}
       </div>
 
       {(dirty || error || lastSaved?.updatedBy) && (

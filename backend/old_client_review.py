@@ -52,7 +52,7 @@ STAGE_DECLINED = "Declined in Telegram Review"
 
 DETAIL_FIELDS = ("panNumber", "clientCategory", "clientPrefix", "clientName", "firmName", "gstin", "gstCertificateFile",
                  "email", "phone1", "phone2", "clientState", "paymentDate", "serviceName", "serviceTenure",
-                 "serviceEndDate", "expiryInherited", "transactionNumbers", "grossSales", "netSales", "gst")
+                 "serviceEndDate", "expiryInherited", "transactionNumbers", "grossSales", "netSales", "gst", "creditedAccount")
 
 log = logging.getLogger("old_client_review")
 router = APIRouter(prefix="/api/client-info/old-client", tags=["old-client-review"])
@@ -70,8 +70,35 @@ def review_link(base: str, token: str) -> str:
     return f"{base.rstrip('/')}/api/client-info/old-client/review/{token}"
 
 
+def _num(value):
+    try:
+        return round(float(value), 2)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _clean_sharing(value) -> dict:
+    """The "Sharing Present" block, reduced to plain names and numbers."""
+    if not isinstance(value, dict) or not value.get("present"):
+        return {"present": False}
+    shares = [{"name": cit._text(s.get("name"))[:120], "employeeCode": cit._text(s.get("employeeCode"))[:40],
+               "value": _num(s.get("value")), "amount": _num(s.get("amount"))}
+              for s in (value.get("shares") or []) if isinstance(s, dict)][:10]
+    return {"present": True, "mode": "percentage" if value.get("mode") == "percentage" else "fixed", "shares": shares,
+            "totalAmount": _num(value.get("totalAmount")), "totalPercent": _num(value.get("totalPercent")),
+            "remaining": _num(value.get("remaining"))}
+
+
+def _clean_modes(value) -> list:
+    """The "Mode of Payment" rows, reduced to the mode's name and amount."""
+    return [{"mode": cit._text(m.get("mode"))[:80], "amount": _num(m.get("amount"))}
+            for m in (value if isinstance(value, list) else []) if isinstance(m, dict) and cit._text(m.get("mode"))][:10]
+
+
 def _clean_details(details: dict) -> dict:
-    out = {}
+    # Sharing and Mode of Payment keep their structure, so the review shows them exactly as on the page
+    out = {"employeeSharing": _clean_sharing((details or {}).get("employeeSharing")),
+           "paymentModes": _clean_modes((details or {}).get("paymentModes"))}
     for key in DETAIL_FIELDS:
         value = (details or {}).get(key)
         if key == "expiryInherited":  # the expiry is the client's active subscription's own
@@ -87,7 +114,7 @@ def _clean_details(details: dict) -> dict:
 # Submit (signed-in executive)
 # ==========================================
 def build_message(alert: cit.ClientInfoAlert, submitted_by: str, link: str) -> str:
-    lines = ["🔁 <b>Old Client: Sent to Review</b>",
+    lines = [f"🔁 <b>{cit.OLD_CLIENT_LABEL}</b>", "<b>Client Information Page: Sent to Review</b>",
              "<i>No e-KYC and no Welcome Kit. Approving emails only the invoice to the client.</i>", "",
              *cit.detail_lines(alert), "", *cit.submission_lines(alert, submitted_by), "",
              "✅ <b>Approve / Decline</b>",
@@ -181,9 +208,12 @@ def _rows(record: dict) -> list:
                                         ("Phone Number 2", d.get("phone2")), ("Client State", d.get("clientState"))]),
             ("3. Service Subscription & Financials", [
                 ("Payment Date", d.get("paymentDate")), ("Service Name", d.get("serviceName")),
-                ("Service Tenure", d.get("serviceTenure")), ("Transaction No(s)", d.get("transactionNumbers")),
+                ("Service Tenure", d.get("serviceTenure")), ("Funds Credited To", d.get("creditedAccount")),
+                ("Transaction No(s)", d.get("transactionNumbers")),
                 ("Gross Sales", cit._rupees(d.get("grossSales"))), ("Net Sales", cit._rupees(d.get("netSales"))),
                 ("GST", cit._rupees(d.get("gst"))),
+                *cit.sharing_rows(d.get("employeeSharing")),
+                *cit.payment_mode_rows(d.get("paymentModes")),
                 ("Transaction Attachments", ", ".join(record.get("attachmentNames") or []) or "—")]),
             ("Submission", [("Submitted by", record.get("submittedBy")), ("Submitted at", _ist(record.get("submittedAt"))),
                             ("Sale ID", record.get("saleId"))])]

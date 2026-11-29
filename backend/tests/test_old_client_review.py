@@ -12,6 +12,10 @@ DETAILS = {
     "email": "client@example.com", "phone1": "8095819879", "phone2": "", "clientState": "Karnataka",
     "paymentDate": "2026-11-16", "serviceName": "Stock Cash", "serviceTenure": "3 Months",
     "transactionNumbers": ["TXN1", "TXN2"], "grossSales": "5000", "netSales": "4237.29", "gst": "762.71",
+    "creditedAccount": "HDFC Bank · A/c 50200012345678 · IFSC HDFC0001234",
+    "employeeSharing": {"present": True, "mode": "fixed", "shares": [{"name": "Priya", "employeeCode": "E7", "value": 1000, "amount": 1000}],
+                        "totalAmount": 1000, "remaining": 3237.29},
+    "paymentModes": [{"mode": "UPI", "amount": 3000}, {"mode": "IMPS", "amount": 2000}],
 }
 
 
@@ -55,7 +59,7 @@ def test_submit_posts_every_detail_and_a_review_link_the_submitter_never_gets(oc
     assert "review" not in res.text.lower() and "token" not in res.text.lower()
     method, sent = calls[-1]
     assert method == "sendMessage" and sent["chat_id"] == "-100555"
-    for value in ("Old Client", "DIXPS0140B", "Mr. Sree &lt;Kumar&gt;", "client@example.com", "Karnataka", "TXN1, TXN2",
+    for value in ("OLD CLIENT", "HDFC Bank · A/c 50200012345678", "Priya (E7)", "UPI", "IMPS", "DIXPS0140B", "Mr. Sree &lt;Kumar&gt;", "client@example.com", "Karnataka", "TXN1, TXN2",
                   "₹5,000.00", "₹762.71", "receipt.png", "Approve / Decline"):
         assert value in sent["text"], value
     path = link_from(calls)

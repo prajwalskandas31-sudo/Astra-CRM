@@ -8,8 +8,7 @@ import {
   Trash2, 
   Check, 
   ArrowRight, 
-  PhoneCall, 
-  FileSignature, 
+  PhoneCall,
   Mail,
   ShieldCheck,
   Megaphone,
@@ -18,9 +17,7 @@ import {
 
 export const NotificationBar = ({
   isOpen,
-  onClose,
-  onOpenReviewModal = null,
-  onOpenESignModal = null
+  onClose
 }) => {
   const { 
     notifications = [], 
@@ -48,23 +45,6 @@ export const NotificationBar = ({
   });
 
   const unreadCount = userNotifications.filter(n => !n.read).length;
-
-  const handleAction = (n) => {
-    markNotificationRead(n.id);
-    if (n.actionType === 'review_sale' && onOpenReviewModal) {
-      const targetSale = sales.find(s => s.id === n.actionPayload?.saleId);
-      if (targetSale) {
-        onOpenReviewModal(targetSale);
-        onClose();
-      }
-    } else if (n.actionType === 'proceed_to_esign' && onOpenESignModal) {
-      const targetSale = sales.find(s => s.id === n.actionPayload?.saleId || s.leadId === n.actionPayload?.leadId);
-      if (targetSale) {
-        onOpenESignModal(targetSale);
-        onClose();
-      }
-    }
-  };
 
   return (
     <div 
@@ -186,27 +166,9 @@ export const NotificationBar = ({
 
                 {/* Quick Action Buttons */}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px' }}>
-                  {n.actionType === 'review_sale' && (
-                    <button
-                      onClick={() => handleAction(n)}
-                      className="btn-primary"
-                      style={{ fontSize: '0.72rem', padding: '3px 8px', gap: '4px', display: 'inline-flex', alignItems: 'center' }}
-                    >
-                      <Mail size={11} /> Open Review Email
-                    </button>
-                  )}
-
-                  {n.actionType === 'proceed_to_esign' && (
-                    <button
-                      onClick={() => handleAction(n)}
-                      className="btn-primary"
-                      style={{ fontSize: '0.72rem', padding: '3px 8px', gap: '4px', display: 'inline-flex', alignItems: 'center', background: '#10b981' }}
-                    >
-                      <FileSignature size={11} /> Proceed to E-Sign
-                    </button>
-                  )}
-
-                  {!n.actionType && <span />}
+                  {/* Notifications are information only: e-KYC / E-Sign start from Sale Approvals and the
+                      E-Sign Block, never from a notification (no "Open Review Email" / "Proceed to E-Sign") */}
+                  <span />
 
                   <button
                     onClick={() => dismissNotification(n.id)}

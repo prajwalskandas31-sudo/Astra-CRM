@@ -9,7 +9,7 @@ from pydantic import BaseModel, EmailStr
 
 try:
     from backend import store
-    from backend.auth import (create_access_token, get_current_user, require_roles, verify_password,
+    from backend.auth import (create_access_token, get_current_user, require_roles, require_feature, verify_password,
                               set_user_password, validate_password_strength, public_user, is_admin, role_rank,
                               check_not_locked, record_failure, clear_failures)
     from backend.leegality import router as leegality_router
@@ -39,7 +39,7 @@ try:
     from backend.db_init import init_database
 except ImportError:
     import store
-    from auth import (create_access_token, get_current_user, require_roles, verify_password,
+    from auth import (create_access_token, get_current_user, require_roles, require_feature, verify_password,
                       set_user_password, validate_password_strength, public_user, is_admin, role_rank,
                       check_not_locked, record_failure, clear_failures)
     from leegality import router as leegality_router
@@ -659,7 +659,7 @@ def get_dispositions(current_user: dict = Depends(get_current_user)):
     return store.all("dispositions")
 
 @app.post("/api/dispositions")
-def create_disposition(req: DispositionCreate, current_user: dict = Depends(require_roles(["Super Admin"]))):
+def create_disposition(req: DispositionCreate, current_user: dict = Depends(require_feature("dispositions", ("Super Admin",)))):
     new_disp = {
         "id": f"disp-{int(datetime.utcnow().timestamp())}",
         "name": req.name,
@@ -671,7 +671,7 @@ def create_disposition(req: DispositionCreate, current_user: dict = Depends(requ
     return new_disp
 
 @app.put("/api/dispositions/{disp_id}")
-def update_disposition(disp_id: str, req: DispositionCreate, current_user: dict = Depends(require_roles(["Super Admin"]))):
+def update_disposition(disp_id: str, req: DispositionCreate, current_user: dict = Depends(require_feature("dispositions", ("Super Admin",)))):
     disp = store.get("dispositions", disp_id)
     if not disp:
         raise HTTPException(status_code=404, detail="Disposition not found")
@@ -683,7 +683,7 @@ def update_disposition(disp_id: str, req: DispositionCreate, current_user: dict 
     return disp
 
 @app.delete("/api/dispositions/{disp_id}")
-def delete_disposition(disp_id: str, current_user: dict = Depends(require_roles(["Super Admin"]))):
+def delete_disposition(disp_id: str, current_user: dict = Depends(require_feature("dispositions", ("Super Admin",)))):
     disp = store.get("dispositions", disp_id)
     if not disp:
         raise HTTPException(status_code=404, detail="Disposition not found")
@@ -734,7 +734,7 @@ def update_lead_disposition(lead_id: str, req: LeadDispositionUpdate, current_us
     return lead
 
 @app.post("/api/leads/reassign")
-def reassign_leads(req: LeadReassignRequest, current_user: dict = Depends(require_roles(["Super Admin", "Admin"]))):
+def reassign_leads(req: LeadReassignRequest, current_user: dict = Depends(require_feature("lead-reassignment"))):
     target_user = _user(req.toUserId)
     if not target_user:
         raise HTTPException(status_code=404, detail="Target user not found")
@@ -791,7 +791,7 @@ def reassign_leads(req: LeadReassignRequest, current_user: dict = Depends(requir
     return {"message": f"Reassigned {reassigned_count} leads to {target_user['name']}."}
 
 @app.post("/api/leads/assign-by-language")
-def assign_leads_by_language_endpoint(req: LanguageLeadAssignRequest, current_user: dict = Depends(require_roles(["Super Admin"]))):
+def assign_leads_by_language_endpoint(req: LanguageLeadAssignRequest, current_user: dict = Depends(require_feature("lead-upload-bulk", ("Super Admin",)))):
     if not req.quantity or req.quantity <= 0:
         raise HTTPException(status_code=400, detail="Quantity Validation: Assign Quantity must be a valid positive integer greater than zero.")
 
@@ -886,7 +886,7 @@ def submit_sale(req: SaleRegister, current_user: dict = Depends(get_current_user
     return new_sale
 
 @app.post("/api/sales/{sale_id}/approve")
-def approve_sale(sale_id: str, current_user: dict = Depends(require_roles(["Super Admin"]))):
+def approve_sale(sale_id: str, current_user: dict = Depends(require_feature("sale-approvals", ("Super Admin",)))):
     sale = store.get("sales", sale_id)
     if not sale:
         raise HTTPException(status_code=404, detail="Sale not found")
@@ -897,7 +897,7 @@ def approve_sale(sale_id: str, current_user: dict = Depends(require_roles(["Supe
     return sale
 
 @app.post("/api/sales/{sale_id}/reject")
-def reject_sale(sale_id: str, current_user: dict = Depends(require_roles(["Super Admin"]))):
+def reject_sale(sale_id: str, current_user: dict = Depends(require_feature("sale-approvals", ("Super Admin",)))):
     sale = store.get("sales", sale_id)
     if not sale:
         raise HTTPException(status_code=404, detail="Sale not found")
@@ -979,11 +979,11 @@ def fulfill_lead_request(req_id: str, current_user: dict = Depends(require_roles
     return {"message": "Lead request fulfilled and removed from active dashboard."}
 
 @app.get("/api/assignment-instances")
-def get_assignment_instances(current_user: dict = Depends(require_roles(["Super Admin", "Admin"]))):
+def get_assignment_instances(current_user: dict = Depends(require_feature("lead-reassignment"))):
     return store.all("assignmentInstances")
 
 @app.delete("/api/assignment-instances/batch")
-def delete_assignment_files(req: BatchFileDeleteRequest, current_user: dict = Depends(require_roles(["Super Admin"]))):
+def delete_assignment_files(req: BatchFileDeleteRequest, current_user: dict = Depends(require_feature("lead-reassignment", ("Super Admin",)))):
     deleted_count = 0
     with store.transaction():
         for inst_id in req.instanceIds:
@@ -997,7 +997,7 @@ def delete_assignment_files(req: BatchFileDeleteRequest, current_user: dict = De
     return {"message": f"Successfully deleted {deleted_count} assignment file instance(s)."}
 
 @app.post("/api/assignment-instances/reassign")
-def reassign_assignment_file(req: BatchFileReassignRequest, current_user: dict = Depends(require_roles(["Super Admin"]))):
+def reassign_assignment_file(req: BatchFileReassignRequest, current_user: dict = Depends(require_feature("lead-reassignment", ("Super Admin",)))):
     inst = store.get("assignmentInstances", req.instanceId)
     if not inst:
         raise HTTPException(status_code=404, detail="Assignment instance file not found")
@@ -1033,7 +1033,7 @@ def _drop_from_instances(lead_ids: List[str]) -> None:
             store.put("assignmentInstances", inst["id"], inst)
 
 @app.post("/api/leads/granular-reassign")
-def granular_reassign_leads(req: GranularLeadReassignRequest, current_user: dict = Depends(require_roles(["Super Admin"]))):
+def granular_reassign_leads(req: GranularLeadReassignRequest, current_user: dict = Depends(require_feature("lead-reassignment", ("Super Admin",)))):
     target_user = _user(req.targetUserId)
     if not target_user:
         raise HTTPException(status_code=404, detail="Target user not found")
@@ -1051,7 +1051,7 @@ def granular_reassign_leads(req: GranularLeadReassignRequest, current_user: dict
     return {"message": f"Reassigned {count} selected lead(s) to {target_user['name']}."}
 
 @app.delete("/api/leads/granular-delete")
-def granular_delete_leads(req: GranularLeadDeleteRequest, current_user: dict = Depends(require_roles(["Super Admin"]))):
+def granular_delete_leads(req: GranularLeadDeleteRequest, current_user: dict = Depends(require_feature("lead-reassignment", ("Super Admin",)))):
     count = 0
     with store.transaction():
         count = len(store.delete_many("leads", req.leadIds))

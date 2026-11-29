@@ -11,6 +11,7 @@ import {
   ArrowUp, ArrowDown, RotateCcw, ListPlus, RefreshCw
 } from 'lucide-react';
 import { confirmAsync } from './ConfirmDialog';
+import { useCanDownload } from '../lib/downloadAccess';
 
 // Annexure A for SaaS Reporting (backend/annexure_a_saas.py): a manual input sheet in the exact layout of
 // the "Annexure A" format. Nothing is fetched from the rest of the CRM; every value is typed in here,
@@ -81,6 +82,7 @@ const btn = { display: 'flex', alignItems: 'center', gap: '6px', height: '36px' 
 const fieldLabel = { display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.78rem', color: 'var(--text-muted)' };
 
 export const AnnexureASaasBlock = () => {
+  const canDownload = useCanDownload();
   const { showToast } = useToast();
   const [schema, setSchema] = useState(null);
   const [reports, setReports] = useState([]);
@@ -285,9 +287,15 @@ export const AnnexureASaasBlock = () => {
         <button className="btn-primary" style={btn} disabled={!dirty || busy === 'save'} onClick={save}>
           {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Save
         </button>
-        <button className="btn-secondary" style={btn} disabled={!saved || !!busy} onClick={() => download('docx')} title="The Annexure A Word format, filled in"><FileType size={14} /> Word</button>
-        <button className="btn-secondary" style={btn} disabled={!saved || !!busy} onClick={() => download('pdf')}><FileText size={14} /> PDF</button>
-        <button className="btn-secondary" style={btn} disabled={!saved || !!busy} onClick={() => download('xlsx')}><FileSpreadsheet size={14} /> Excel</button>
+        {canDownload && (
+          <button className="btn-secondary" style={btn} disabled={!saved || !!busy} onClick={() => download('docx')} title="The Annexure A Word format, filled in"><FileType size={14} /> Word</button>
+        )}
+        {canDownload && (
+          <button className="btn-secondary" style={btn} disabled={!saved || !!busy} onClick={() => download('pdf')}><FileText size={14} /> PDF</button>
+        )}
+        {canDownload && (
+          <button className="btn-secondary" style={btn} disabled={!saved || !!busy} onClick={() => download('xlsx')}><FileSpreadsheet size={14} /> Excel</button>
+        )}
       </div>
 
       {creating && (

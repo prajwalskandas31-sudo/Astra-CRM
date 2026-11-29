@@ -9,6 +9,7 @@ import {
 } from './raPeriodicReport';
 import { ScrollText, RefreshCw, FileSpreadsheet, Loader2, Save, RotateCcw, AlertTriangle, Plus, Trash2, Copy, Database } from 'lucide-react';
 import { confirmAsync } from './ConfirmDialog';
+import { useCanDownload } from '../lib/downloadAccess';
 
 // RA Periodic Report Block (backend/ra_periodic_report.py): the SEBI RA half-yearly periodic report in
 // 11 sub-blocks. The CRM fills in what it knows, the user types the rest (or over the CRM's values),
@@ -263,6 +264,7 @@ const AUTO_NOTES = {
 };
 
 export const RaPeriodicReportBlock = () => {
+  const canDownload = useCanDownload();
   const { showToast } = useToast();
   const now = useMemo(currentPeriod, []);
   const [fy, setFy] = useState(now.half === 'H1' ? now.fy - 1 : now.fy);
@@ -362,9 +364,11 @@ export const RaPeriodicReportBlock = () => {
         <button className="btn-primary" onClick={save} disabled={!dirty || saving} style={btn}>
           {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Save
         </button>
-        <button className="btn-primary" disabled={!data} onClick={() => excel(SUB_BLOCKS.map(([id]) => id))} style={btn} title="All 11 sub-blocks, one sheet each">
-          <FileSpreadsheet size={14} /> Download Excel
-        </button>
+        {canDownload && (
+          <button className="btn-primary" disabled={!data} onClick={() => excel(SUB_BLOCKS.map(([id]) => id))} style={btn} title="All 11 sub-blocks, one sheet each">
+            <FileSpreadsheet size={14} /> Download Excel
+          </button>
+        )}
       </div>
 
       {data && (
@@ -386,7 +390,9 @@ export const RaPeriodicReportBlock = () => {
         <>
           <div style={{ margin: '0 20px 10px', display: 'flex', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
             <div style={{ flex: 1, minWidth: '240px', fontSize: '0.76rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>{AUTO_NOTES[sub] || 'Typed in. Saved for this half.'}</div>
-            <button className="btn-secondary" onClick={() => excel([sub])} style={{ ...btn, height: '30px' }}><FileSpreadsheet size={13} /> Download "{subName}"</button>
+            {canDownload && (
+              <button className="btn-secondary" onClick={() => excel([sub])} style={{ ...btn, height: '30px' }}><FileSpreadsheet size={13} /> Download "{subName}"</button>
+            )}
           </div>
           {sub === 'general' && <GeneralTab data={data} draft={draft} setSection={setSection} />}
           {sub === 'complaints' && <ComplaintsTab draft={draft} setSection={setSection} />}

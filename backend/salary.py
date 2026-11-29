@@ -37,10 +37,10 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 try:
     from backend import store
-    from backend.auth import get_current_user
+    from backend.auth import get_current_user, has_feature
 except ImportError:
     import store
-    from auth import get_current_user
+    from auth import get_current_user, has_feature
 
 router = APIRouter(prefix="/api/salary-block", tags=["salary"])
 
@@ -65,14 +65,19 @@ SETTING_FIELDS = {
     "insuranceDeduction": 10_000_000, "pf": 10_000_000,
 }
 ENTRY_AMOUNTS = ("incentive", "expenses", "deduction", "advance")
-ENTRY_SWITCHES = ("insurance", "pf")
+# nonEkyc: the Non-eKYC column is on for this employee this month (see non_ekyc_sale)
+ENTRY_SWITCHES = ("insurance", "pf", "nonEkyc")
 MAX_AMOUNT = 1_000_000_000
 APPLICABLE, NOT_APPLICABLE = "Applicable", "Not Applicable"
 
 
+FEATURE_ID = "salary-block"
+
+
 def require_super_admin(current_user: dict = Depends(get_current_user)) -> dict:
-    if current_user.get("role") != "Super Admin":
-        raise HTTPException(status_code=403, detail="Only the Super Admin can open the Salary Block.")
+    """The Super Admin, or anyone the Super Admin granted the Salary Block to in Feature Access."""
+    if not has_feature(current_user, FEATURE_ID, ("Super Admin",)):
+        raise HTTPException(status_code=403, detail="The Salary Block is not enabled for your account. Ask the Super Admin to grant it in Feature Access.")
     return current_user
 
 
@@ -101,6 +106,22 @@ def _info(sale: dict) -> dict:
 
 def payment_date(sale: dict) -> str:
     return str(_info(sale).get("paymentDate") or sale.get("paymentDate") or sale.get("date") or "")[:10]
+
+
+AWAITING_TELEGRAM = "Awaiting Telegram Approval"
+
+
+def non_ekyc_sale(sale: dict, paid_sale_ids: set) -> bool:
+    """A sale registered in the Sale Approval block whose client has not completed e-KYC yet: a New Client
+    sale that is not closed (Paid), not turned down, and past the Telegram review. Old Clients never do e-KYC."""
+    if sale.get("status") in CLOSED_STATUSES or sale.get("id") in paid_sale_ids:
+        return False
+    if "Old Client" in (sale.get("clientType"), _info(sale).get("clientType")):
+        return False
+    state = f"{sale.get('status') or ''} {sale.get('stage') or ''}".lower()
+    if "reject" in state or "declin" in state or sale.get("status") == AWAITING_TELEGRAM:
+        return False
+    return str(sale.get("eSignStatus") or "").lower() != "completed"
 
 
 def closed_sales(paid_sale_ids: set) -> list:
@@ -132,10 +153,31 @@ def credits(sale: dict) -> list:
     return out
 
 
-def compute(pay_type: str, date_from: str, date_to: str) -> dict:
+def compute(pay_type: str, date_from: str, date_to: str, non_ekyc_users: Optional[set] = None) -> dict:
+    """non_ekyc_users: employees whose Non-eKYC column is on; their Non-eKYC sales count in Net Sales too."""
+    non_ekyc_users = non_ekyc_users or set()
     paid_sale_ids = {p.get("saleId") for p in store.all("paidClients") if p.get("saleId")}
     net_by_user = defaultdict(float)
     lines_by_user = defaultdict(list)
+    non_ekyc_by_user = defaultdict(float)
+    non_ekyc_count = Counter()
+    for sale in store.all("sales"):
+        if not non_ekyc_sale(sale, paid_sale_ids):
+            continue
+        day = payment_date(sale)
+        if not (date_from <= day <= date_to):
+            continue
+        primary = sale.get("submittedByUserId") or sale.get("employeeId")
+        for user_id, amount in credits(sale):
+            non_ekyc_by_user[user_id] += amount
+            non_ekyc_count[user_id] += 1
+            if user_id in non_ekyc_users:
+                net_by_user[user_id] += amount
+                lines_by_user[user_id].append({
+                    "saleId": sale.get("id"), "clientName": sale.get("clientName") or _info(sale).get("clientName") or "",
+                    "paymentDate": day, "credited": _r2(amount),
+                    "role": ("Primary" if user_id == primary else "Shared") + " · Non-eKYC", "nonEkyc": True,
+                })
     for sale in closed_sales(paid_sale_ids):
         day = payment_date(sale)
         if not (date_from <= day <= date_to):
@@ -160,6 +202,9 @@ def compute(pay_type: str, date_from: str, date_to: str) -> dict:
             "role": user.get("role", ""), "branch": branches.get(user.get("branchId"), ""),
             "userStatus": user.get("status") or "Active",
             "netSales": net, "transactions": sorted(lines_by_user.get(user["id"], []), key=lambda l: l["paymentDate"]),
+            # Non-eKYC column: what this employee's sales still without e-KYC add, and whether it is counted
+            "nonEkyc": {"included": user["id"] in non_ekyc_users, "netSales": _r2(non_ekyc_by_user.get(user["id"], 0.0)),
+                        "sales": non_ekyc_count.get(user["id"], 0)},
         }
         if pay_type == COMMISSION:
             pct = _figure(details, "commissionPercent")
@@ -263,11 +308,12 @@ def payroll(base: Optional[float], marked: Counter, settings: dict, entry: dict)
 
 def monthly(pay_type: str, month: str) -> dict:
     date_from, date_to = month_range(month)
-    result = compute(pay_type, date_from, date_to)
-    settings = settings_for(month)
-    ids = {r["userId"] for r in result["rows"]}
-    marked = attendance_counts(month, ids)
+    ids = {u["id"] for u in store.all("users") if u.get("payType") == pay_type}
     entries = store.get_many(ENTRIES, [f"{month}:{uid}" for uid in ids])
+    non_ekyc_users = {uid for uid in ids if _clean_entry(entries.get(f"{month}:{uid}")).get("nonEkyc")}
+    result = compute(pay_type, date_from, date_to, non_ekyc_users)
+    settings = settings_for(month)
+    marked = attendance_counts(month, ids)
     for row in result["rows"]:
         entry = _clean_entry(entries.get(f"{month}:{row['userId']}"))
         row["entry"] = entry

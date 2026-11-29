@@ -185,8 +185,9 @@ The client will no longer be able to sign it. The sale goes back to the pending 
   const awaitingTelegram = sales.filter(s => s.status === TELEGRAM_REVIEW_STATUS);
   const pendingSales = sales.filter(s =>
     !inTelegramReview(s) && (
-      s.status.includes('Pending') ||
-      s.status.includes('Voice Call Pending')
+      // A record without a status (bad or partial data) must not take the whole page down
+      String(s.status || '').includes('Pending') ||
+      String(s.status || '').includes('Voice Call Pending')
     )
   );
   const processedSales = sales.filter(s => !inTelegramReview(s) && !pendingSales.some(p => p.id === s.id));
@@ -274,7 +275,7 @@ The client will no longer be able to sign it. The sale goes back to the pending 
               ) : (
                 pendingSales.map(s => {
                   const attachmentsCount = (s.transactionAttachments || s.fullClientInfo?.transactionAttachments || []).length;
-                  const isVoicePending = s.status.includes('Voice Call Pending');
+                  const isVoicePending = String(s.status || '').includes('Voice Call Pending');
 
                   return (
                     <tr key={s.id}>

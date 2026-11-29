@@ -40,6 +40,16 @@ def is_admin(user: dict) -> bool:
     return user.get("role") in ADMIN_ROLES
 
 
+DOWNLOAD_DENIED = "Only Admin and Super Admin users can download reports."
+
+
+def ensure_can_download(user: dict) -> None:
+    """Report and document downloads are for Admin / Super Admin only. Everyone else may view the same data
+    on screen (when Feature Access grants the block) but never take a file away."""
+    if not is_admin(user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=DOWNLOAD_DENIED)
+
+
 # ==========================================
 # Password hashing (PBKDF2-SHA256)
 # ==========================================
@@ -182,3 +192,38 @@ def require_roles(allowed_roles: list[str]):
             )
         return current_user
     return role_checker
+
+
+# ==========================================
+# Feature Access (Feature Access Block, collection "userPermissions")
+# ==========================================
+def granted_features(user: dict) -> dict:
+    """The Super Admin's explicit switches for this user: {featureId: True/False}."""
+    perms = (store.get("userPermissions", user.get("id") or "") or {}).get("value")
+    return perms if isinstance(perms, dict) else {}
+
+
+def has_feature(user: dict, feature_id: str, default_roles=ADMIN_ROLES) -> bool:
+    """An explicit switch in Feature Access wins; otherwise the role's default. The Super Admin always has it."""
+    if user.get("role") == "Super Admin":
+        return True
+    explicit = granted_features(user).get(feature_id)
+    if isinstance(explicit, bool):
+        return explicit
+    return user.get("role") in default_roles
+
+
+def explicitly_granted(user: dict, *feature_ids: str) -> bool:
+    """Whether the Super Admin has switched ON one of these blocks for this user in Feature Access."""
+    perms = granted_features(user)
+    return any(perms.get(f) is True for f in feature_ids)
+
+
+def require_feature(feature_id: str, default_roles=ADMIN_ROLES):
+    """Endpoint guard for a block: its default roles, or anyone the Super Admin granted the block to."""
+    def feature_checker(current_user: dict = Depends(get_current_user)):
+        if not has_feature(current_user, feature_id, default_roles):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail="This block is not enabled for your account. Ask the Super Admin to grant it in Feature Access.")
+        return current_user
+    return feature_checker

@@ -198,3 +198,40 @@ def test_payroll_writes_are_super_admin_only_and_clamped(payroll):
     saved = put(payroll, "settings", {"workingDays": 99, "absentDeduction": -5}).json()
     assert saved["workingDays"] == 31 and saved["absentDeduction"] == 0
     assert put(payroll, "entry", {"userId": "sal-s1", "advance": "-10"}).json()["advance"] == 0
+
+
+def put_entry(crm, user_id, month="2026-11", **fields):
+    return crm.client.put("/api/salary-block/entry", params={"month": month}, json={"userId": user_id, **fields},
+                          headers=bearer(crm.token(SA)))
+
+
+def test_non_ekyc_column_adds_sales_still_without_ekyc_only_when_on(data):
+    s = data.store
+    # Not Non-eKYC: turned down, still in the Telegram review, an Old Client (never does e-KYC)
+    s.put("sales", "S10", sale("S10", "sal-c1", 7000, "2026-11-11", status="Rejected by Super Admin"))
+    s.put("sales", "S11", sale("S11", "sal-c1", 8000, "2026-11-11", status="Awaiting Telegram Approval"))
+    s.put("sales", "S12", {**sale("S12", "sal-c1", 9000, "2026-11-11", status="Old Client - Awaiting Approval"),
+                           "clientType": "Old Client"})
+    c1 = by_id(get(data, "Commission"))["sal-c1"]
+    # Off by default: S3 (Pending Super Admin Approval, no e-KYC yet) is shown but not counted
+    assert c1["netSales"] == 124000 and c1["nonEkyc"] == {"included": False, "netSales": 50000, "sales": 1}
+
+    assert put_entry(data, "sal-c1", nonEkyc=True).status_code == 200
+    c1 = by_id(get(data, "Commission"))["sal-c1"]
+    assert c1["nonEkyc"]["included"] is True and c1["entry"]["nonEkyc"] is True
+    assert c1["netSales"] == 174000 and c1["totalSalary"] == 17400
+    assert [t["saleId"] for t in c1["transactions"] if t.get("nonEkyc")] == ["S3"]
+
+    # Only that employee and that month
+    assert by_id(get(data, "Commission"))["sal-c2"]["nonEkyc"]["included"] is False
+    assert by_id(get(data, "Commission", month="2026-12"))["sal-c1"]["nonEkyc"]["included"] is False
+    put_entry(data, "sal-c1", nonEkyc=False)
+
+
+def test_non_ekyc_can_lift_a_salary_employee_over_the_target(data):
+    data.store.put("sales", "S13", sale("S13", "sal-s2", 45000, "2026-11-12", status="Under Review by Super Admin"))
+    assert by_id(get(data, "Salary"))["sal-s2"]["status"] == "Not Eligible for Salary"
+    put_entry(data, "sal-s2", nonEkyc=True)
+    row = by_id(get(data, "Salary"))["sal-s2"]
+    assert row["netSales"] == 105000 and row["status"] == "Eligible for Salary" and row["totalSalary"] == 20000
+    put_entry(data, "sal-s2", nonEkyc=False)

@@ -648,13 +648,6 @@ export const CRM_FEATURES = [
     description: 'Bulk reassign leads between representatives with disposition/date filtering and audit logs.',
     defaultForRoles: ['Super Admin', 'Admin']
   },
-  {
-    id: 'lead-history',
-    name: 'Lead Assignment History (Block 5)',
-    category: 'Operations & Dispositions',
-    description: 'Inspect full assignment timeline, historical transfers, audit logs, and search assigned leads across all representatives.',
-    defaultForRoles: ['Super Admin', 'Admin', 'Manager', 'Team Leader', 'Executive']
-  },
 
   // ── Lead Ingestion & Reports ───────────────────────
   {
@@ -744,6 +737,13 @@ export const CRM_FEATURES = [
     defaultForRoles: ['Super Admin']
   },
   {
+    id: 'salary-block',
+    name: 'Salary Block',
+    category: 'Sales & Approvals',
+    description: 'Monthly payroll for Commission, Salary and Salary plus Incentive employees: net sales, attendance, incentives, deductions and net pay. Checked by the server too (backend/salary.py).',
+    defaultForRoles: ['Super Admin']
+  },
+  {
     id: 'payslip-block',
     name: 'Pay Slip',
     category: 'Sales & Approvals',
@@ -782,7 +782,39 @@ export const CRM_FEATURES = [
     id: 'telegram-control',
     name: 'Telegram Control Block',
     category: 'Sales & Approvals',
-    description: 'Select clients who completed E-Sign and manage Trade Call Broadcasts sent from the Telegram bots.',
+    description: 'Who each Telegram bot sends to (Target Scope), the clients selected for each bot, the Demo Clients and the Trade Call Broadcasts log.',
+    defaultForRoles: ['Super Admin', 'Admin']
+  },
+  {
+    id: 'telegram-target-scope',
+    parentId: 'telegram-control',
+    name: 'Telegram Control › Target Scope',
+    category: 'Sales & Approvals',
+    description: 'Choose who each bot sends to: Selected Clients, All Clients / All Services, One Service for All Clients, or a combination.',
+    defaultForRoles: ['Super Admin', 'Admin']
+  },
+  {
+    id: 'telegram-select-clients',
+    parentId: 'telegram-control',
+    name: 'Telegram Control › Select Clients',
+    category: 'Sales & Approvals',
+    description: 'Search every client in the CRM by name and select the clients a bot (Bot 4 by default) sends its calls to.',
+    defaultForRoles: ['Super Admin', 'Admin']
+  },
+  {
+    id: 'telegram-demo-clients',
+    parentId: 'telegram-control',
+    name: 'Telegram Control › Demo Clients',
+    category: 'Sales & Approvals',
+    description: 'Leads with the Give Demo Call disposition; every Bot 4 call also reaches them by SMS.',
+    defaultForRoles: ['Super Admin', 'Admin']
+  },
+  {
+    id: 'telegram-trade-broadcasts',
+    parentId: 'telegram-control',
+    name: 'Telegram Control › Trade Call Broadcasts',
+    category: 'Sales & Approvals',
+    description: 'Bot status, verified senders, the SMS test and the log of every call sent.',
     defaultForRoles: ['Super Admin', 'Admin']
   },
   {
@@ -3134,7 +3166,6 @@ export const CRMProvider = ({ children }) => {
       title: 'Review Required: New Sale Submission',
       message: `${currentUser?.name || 'Executive'} submitted sale for '${clientInfoData.clientName}' (Gross: ₹${Number(clientInfoData.grossSales || 0).toLocaleString('en-IN')}) with ${transactionAttachments.length} transaction attachment(s).`,
       type: 'review',
-      actionType: 'review_sale',
       actionPayload: { saleId: newSale.id, leadId: leadId },
       targetRole: 'Super Admin'
     });
@@ -3225,6 +3256,10 @@ export const CRMProvider = ({ children }) => {
   const triggerEKycAndESign = async (saleId, signatureTypeOverride) => {
     const sale = sales.find(s => s.id === saleId);
     if (!sale) throw new Error(`Sale with ID '${saleId}' not found`);
+    // An Old Client is already in the CRM: no e-KYC or E-Sign, only the invoice once approved
+    if ((sale.clientType || sale.fullClientInfo?.clientType || sale.clientInfo?.clientType) === OLD_CLIENT) {
+      throw new Error('E-Sign is blocked for an Old Client: their details are already in the CRM. Only the invoice is emailed once approved.');
+    }
     // One Leegality document per sale: re-sending would create a duplicate document and spend another credit
     const canResend = ['Rejected by Client', 'Invitation Expired'].includes(sale.eSignStatus);
     if (isRealLeegalityDispatch(sale) && !canResend) {

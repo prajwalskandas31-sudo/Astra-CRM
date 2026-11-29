@@ -137,6 +137,7 @@ def render(sale: dict, decision: Optional[str] = None) -> str:
     txns = [t for t in (i.get("transactionNumbers") or []) if t]
     files = _attachments(sale)
     lines = [
+        f"🆕 <b>{client_info_telegram.NEW_CLIENT_LABEL}</b>",
         "<b>📝 Client Information – Review Request</b>",
         f"Sale ID: <code>{_e(sale.get('id'))}</code>",
         f"Submitted by: <b>{_e(sale.get('employeeName') or i.get('agentName'))}</b> on {_e(sale.get('date'))}",
@@ -164,6 +165,7 @@ def render(sale: dict, decision: Optional[str] = None) -> str:
         f"Payment Date: {_e(i.get('paymentDate'))}",
         f"Service: {_e(i.get('serviceOpted') or i.get('serviceName'))}",
         f"Tenure: {_e(i.get('serviceTenure'))}",
+        f"Funds Credited To: {_e(i.get('creditedAccount'))}",
         f"Transaction No(s): {', '.join(f'<code>{_e(t)}</code>' for t in txns) or '—'}",
         f"Gross Sales: <b>{_money(i.get('grossSales'))}</b>",
         f"Net Sales: {_money(i.get('netSales'))}",
@@ -296,7 +298,8 @@ def _notify(sale: dict, title: str, message: str, kind: str, **target) -> None:
     store.put("notifications", note_id, {
         "id": note_id, "title": title, "message": message, "type": kind,
         "timestamp": datetime.now(IST).strftime("%I:%M %p"), "read": False,
-        "actionType": "review_sale" if target.get("targetRole") else None,
+        # Information only: e-KYC / E-Sign are started from Sale Approvals, never from a notification
+        "actionType": None,
         "actionPayload": {"saleId": sale["id"], "leadId": sale.get("leadId")},
         "targetUserId": target.get("targetUserId"), "targetRole": target.get("targetRole"),
         "createdByUserId": None,
@@ -331,9 +334,11 @@ def decide(sale_id: str, approve: bool, by: str) -> tuple:
                     f"{sale.get('employeeName') or 'Executive'} submitted sale for '{sale.get('contactPerson') or sale.get('clientName')}' "
                     f"(Gross: {amount}). Approved in the Telegram group by {by}.", "review", targetRole="Super Admin")
         if sale.get("submittedByUserId"):
-            _notify(sale, "Client Information Approved" if approve else "Client Information Rejected",
-                    f"'{sale.get('clientName')}' was {'approved' if approve else 'rejected'} in the Telegram review group by {by}."
-                    + ("" if approve else " Please correct the details and send it to review again."),
+            _notify(sale, "Approval Received: Client Information Approved" if approve else "Client Information Rejected",
+                    (f"Approval received for '{sale.get('clientName')}' (New Client): approved in the Telegram review group by {by}. "
+                     "It is now in the Sale Approval queue." if approve else
+                     f"'{sale.get('clientName')}' was rejected in the Telegram review group by {by}. "
+                     "Please correct the details and send it to review again."),
                     "success" if approve else "warning", targetUserId=sale["submittedByUserId"])
     return sale, True
 

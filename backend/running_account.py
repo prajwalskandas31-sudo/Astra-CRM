@@ -36,12 +36,12 @@ from pydantic import BaseModel, Field
 
 try:
     from backend import store, salary, pdf_tables
-    from backend.auth import get_current_user
+    from backend.auth import get_current_user, ensure_can_download
 except ImportError:
     import store
     import salary
     import pdf_tables
-    from auth import get_current_user
+    from auth import get_current_user, ensure_can_download
 
 
 FEATURE_ID = "running-account"
@@ -345,6 +345,7 @@ def delete_manual(entry_id: str, current_user: dict = Depends(require_access)):
 
 @router.get("/pdf")
 def pdf(month: str = Query(...), section: str = Query("all"), current_user: dict = Depends(require_access)):
+    ensure_can_download(current_user)
     data = statement(month)
     entries = data["entries"]
     title = "Running Account Statement"

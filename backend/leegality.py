@@ -242,6 +242,17 @@ def _missing_field_ids(tmap):
 # ==========================================
 # Schemas
 # ==========================================
+OLD_CLIENT_ESIGN_BLOCKED = ("E-Sign is blocked for an Old Client: their details are already in the CRM. "
+                            "Only the invoice is emailed once approved.")
+
+
+def is_old_client_sale(sale: dict) -> bool:
+    """An Old Client's sale (client already in the database) never goes to e-KYC / E-Sign."""
+    kinds = [sale.get("clientType")] + [(sale.get(k) or {}).get("clientType") for k in ("fullClientInfo", "clientInfo")
+                                        if isinstance(sale.get(k), dict)]
+    return "Old Client" in kinds
+
+
 class ESignDispatchRequest(BaseModel):
     saleId: str
     clientName: str
@@ -471,6 +482,8 @@ def _reject_substituted_signer(data, invitee, settings, profile_id):
 
 @router.post("/esign/dispatch")
 def dispatch_esign(req: ESignDispatchRequest, current_user: dict = Depends(require_roles(["Super Admin"]))):
+    if is_old_client_sale(store.get("sales", req.saleId) or {}):
+        raise HTTPException(status_code=409, detail=OLD_CLIENT_ESIGN_BLOCKED)
     settings = _settings()
     tmap = _template_map()
 

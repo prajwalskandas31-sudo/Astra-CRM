@@ -3,6 +3,7 @@ import { useCRM } from '../context/CRMContext';
 import { useToast } from './ToastNotification';
 import { FileSpreadsheet, Search, X, Download, Play } from 'lucide-react';
 import { loadPayslipEmployees, loadPayslip, downloadPayslipPdf } from '../services/accountsService';
+import { useCanDownload } from '../lib/downloadAccess';
 
 const pad = (n) => String(n).padStart(2, '0');
 const lastMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
@@ -125,6 +126,7 @@ const Payslip = ({ p, logo }) => (
  * Download PDF saves the same payslip as a PDF.
  */
 export const PayslipBlock = () => {
+  const canDownload = useCanDownload();
   const { companyProfile } = useCRM();
   const { showToast } = useToast();
   const [employees, setEmployees] = useState([]);
@@ -268,9 +270,11 @@ export const PayslipBlock = () => {
           <div style={{ padding: '0 20px 24px' }}>
             <Payslip p={payslip} logo={companyProfile?.companyLogo || ''} />
             <div style={{ display: 'flex', justifyContent: 'center', marginTop: '18px' }}>
-              <button className="btn-primary" onClick={download} disabled={downloading} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '10px 22px' }}>
-                <Download size={16} /> {downloading ? 'Preparing PDF...' : 'Download PDF'}
-              </button>
+              {canDownload && (
+                <button className="btn-primary" onClick={download} disabled={downloading} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '10px 22px' }}>
+                  <Download size={16} /> {downloading ? 'Preparing PDF...' : 'Download PDF'}
+                </button>
+              )}
             </div>
           </div>
         ) : !error && (

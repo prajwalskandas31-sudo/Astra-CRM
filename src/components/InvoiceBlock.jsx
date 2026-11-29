@@ -7,6 +7,7 @@ import {
   Receipt, Search, Download, FileText, Loader2, SlidersHorizontal, Sparkles, Save, AlertTriangle, RefreshCw, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { confirmAsync } from './ConfirmDialog';
+import { useCanDownload } from '../lib/downloadAccess';
 
 // Invoice Block: tax invoices for every client who has e-signed (backend/invoice_block.py).
 
@@ -230,6 +231,7 @@ const Status = ({ row }) => {
 };
 
 const ClientRow = ({ row, onGenerated }) => {
+  const canDownload = useCanDownload();
   const { showToast } = useToast();
   const [kind, setKind] = useState(row.invoice?.kind || row.recommended);
   const [busy, setBusy] = useState(false);
@@ -244,7 +246,7 @@ const ClientRow = ({ row, onGenerated }) => {
     try {
       const saved = await generateInvoice(row.saleId, kind);
       onGenerated(row.saleId, saved);
-      await downloadInvoicePdf(row.saleId, saved.number);
+      if (canDownload) await downloadInvoicePdf(row.saleId, saved.number);
       showToast(`Invoice ${saved.number} ${inv ? 're-issued' : 'generated'}.`, 'success');
     } catch (err) {
       showToast(err.message, 'error');
@@ -297,10 +299,12 @@ const ClientRow = ({ row, onGenerated }) => {
             {inv ? 'Re-issue' : 'Generate Invoice'}
           </button>
           {inv && (
-            <button type="button" className="btn-secondary" onClick={download} title={`Issued ${formatMoment(inv.issuedAt)} by ${inv.generatedBy || '—'}`}
-              style={{ display: 'flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap', fontFamily: 'monospace' }}>
-              <Download size={14} /> {inv.number}
-            </button>
+            canDownload && (
+              <button type="button" className="btn-secondary" onClick={download} title={`Issued ${formatMoment(inv.issuedAt)} by ${inv.generatedBy || '—'}`}
+                style={{ display: 'flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap', fontFamily: 'monospace' }}>
+                <Download size={14} /> {inv.number}
+              </button>
+            )
           )}
           {!inv && <span style={muted}>Will be {row.branch.code}…{row.branch.source === 'fallback' ? ' (no Branch ID)' : ''}</span>}
         </div>
