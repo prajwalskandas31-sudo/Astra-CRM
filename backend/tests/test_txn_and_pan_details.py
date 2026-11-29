@@ -13,6 +13,7 @@ def tok(crm):
     tokens = {"sa": crm.token(SA), "exec": crm.token(EXEC)}
     res = crm.client.post("/api/sync", headers=bearer(tokens["sa"]), json={"collections": {
         "leads": {"upserts": [
+            {"id": "tx-own", "assignedToId": "usr-3", "assigned_user_id": "usr-3", "history": []},
             {"id": "tx-lead-1", "assignedToId": "usr-6", "assigned_user_id": "usr-6", "history": [],
              "clientInfo": {"panNumber": "EEEPL5555E", "transactionNumbers": ["utr 0001"], "clientName": "Old Name",
                             "email": "old@example.com", "clientState": "Kerala", "updatedAt": "2026-01-01"}},
@@ -61,8 +62,8 @@ def test_blank_number_is_refused(crm, tok):
     assert txn(crm, tok["exec"], "   ").status_code == 400
 
 
-def details(crm, token, pan):
-    return crm.client.get("/api/sync/pan-details", params={"pan": pan}, headers=bearer(token))
+def details(crm, token, pan, lead_id="tx-own"):
+    return crm.client.get("/api/sync/pan-details", params={"pan": pan, "leadId": lead_id}, headers=bearer(token))
 
 
 def test_old_client_pan_fills_identity_and_contact_from_the_newest_record(crm, tok):
@@ -79,6 +80,23 @@ def test_old_client_pan_fills_identity_and_contact_from_the_newest_record(crm, t
 def test_unknown_pan_and_bad_pan(crm, tok):
     assert details(crm, tok["exec"], "ZZZPL0000Z").json() == {"found": False}
     assert details(crm, tok["exec"], "NOTAPAN").status_code == 400
+
+
+def test_lookup_needs_the_users_own_lead(crm, tok):
+    assert details(crm, tok["exec"], "EEEPL5555E", lead_id="").status_code == 403
+    assert details(crm, tok["exec"], "EEEPL5555E", lead_id="no-such-lead").status_code == 403
+    # tx-lead-1 belongs to another team (usr-6): no lookups through it
+    assert details(crm, tok["exec"], "EEEPL5555E", lead_id="tx-lead-1").status_code == 403
+
+
+def test_lookups_are_rate_limited_per_user(crm, tok):
+    import backend.sync as sync
+    crm.store.set_value(sync.PAN_LOOKUPS, {})
+    for _ in range(sync.PAN_LOOKUP_LIMIT):
+        assert details(crm, tok["exec"], "ZZZPL0000Z").status_code == 200
+    assert details(crm, tok["exec"], "ZZZPL0000Z").status_code == 429
+    assert details(crm, tok["sa"], "ZZZPL0000Z").status_code == 200  # someone else is not affected
+    crm.store.set_value(sync.PAN_LOOKUPS, {})
 
 
 def test_signed_out_users_get_nothing(crm, tok):

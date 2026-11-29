@@ -7,6 +7,7 @@ read and write which records, enforced here on every pull and push, so a browser
 receives the records its user may see.
 """
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass
@@ -739,14 +740,42 @@ def _when(doc: dict) -> str:
     return str(doc.get("updatedAt") or doc.get("createdAt") or doc.get("submittedAt") or doc.get("date") or "")
 
 
+PAN_LOOKUPS = "panDetailsLookups"  # kv: {userId: [epoch seconds of recent lookups]}
+PAN_LOOKUP_LIMIT = 30              # per user per hour
+_pan_log = logging.getLogger("pan_details")
+
+
+def _count_pan_lookup(user_id: str) -> bool:
+    """Record one lookup; False when the user already made PAN_LOOKUP_LIMIT in the last hour."""
+    now = time.time()
+    with store.update_value(PAN_LOOKUPS, {}) as box:
+        lookups = box[0] or {}
+        recent = [t for t in lookups.get(user_id, []) if now - t < 3600]
+        if len(recent) >= PAN_LOOKUP_LIMIT:
+            return False
+        lookups[user_id] = recent + [now]
+        box[0] = {u: ts for u, ts in lookups.items() if any(now - t < 3600 for t in ts)}
+    return True
+
+
 @router.get("/pan-details")
 def pan_details(pan: str = Query(..., max_length=20), leadId: str = Query("", max_length=200),
                 current_user: dict = Depends(get_current_user)):
     """Old Client: the client's identity and contact details already in the CRM for this exact PAN (newest
-    record first), so the page fills them in. Only the fields of those two sections are returned."""
+    record first), so the page fills them in. Only the fields of those two sections are returned.
+
+    The client may have been sold by another team, so the lookup is not limited to the user's own records.
+    Instead it is tied to the Client Information page: it needs a lead the user can open, is limited to
+    PAN_LOOKUP_LIMIT an hour per user, and every lookup is logged."""
     pan = pan.replace(" ", "").upper()
     if not PAN_PATTERN.fullmatch(pan):
         raise HTTPException(status_code=400, detail="Enter a valid 10-character PAN (e.g. ABCDE1234F).")
+    lead = store.get("leads", leadId) if leadId else None
+    if not lead or not _Viewer(current_user).can_read(POLICIES["leads"], _lead_owner(lead), lead):
+        raise HTTPException(status_code=403, detail="Look up a PAN from the Client Information page of your own lead.")
+    if not _count_pan_lookup(current_user["id"]):
+        raise HTTPException(status_code=429, detail=f"Too many PAN lookups: at most {PAN_LOOKUP_LIMIT} an hour. Try again later.")
+    _pan_log.info("PAN details lookup by %s for lead %s (PAN ending %s)", current_user["id"], leadId, pan[-4:])
     found = []
     for rank, (collection, _label) in enumerate(PAN_SOURCES):
         for doc in store.find_by_key(collection, "pan", pan):
