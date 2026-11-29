@@ -5,7 +5,7 @@ import {
   LayoutDashboard, Users, Shield, TrendingUp, CheckCircle, Sliders, Layers, Command, Upload, PieChart, Key, History,
   FileSignature, BadgeIndianRupee, Send, Building2, FileText, GitBranch, Mail, Activity, ShieldCheck, Contact, Wallet,
   Tags, Receipt, BookOpen, ClipboardList, ScrollText, Cloud, ShieldAlert, NotebookPen, Settings, BarChart3, Scale,
-  ChevronDown, ChevronRight, Shuffle, PackagePlus, MailCheck, PhoneCall, CalendarCheck, FileSpreadsheet
+  ChevronDown, ChevronRight, Shuffle, PackagePlus, MailCheck, PhoneCall, CalendarCheck, FileSpreadsheet, Briefcase
 } from 'lucide-react';
 
 /** The sub-blocks of Team Performance Tracking, each opened on its own from the sidebar. */
@@ -39,6 +39,7 @@ export const buildNavTree = ({ pendingSalesCount = 0, pendingRequestsCount = 0, 
   {
     group: 'leads', label: 'Leads', icon: Upload,
     children: [
+      { id: 'my-workspace', label: 'My Workspace', icon: Briefcase },
       { id: 'lead-upload', label: 'Lead Upload & Reports', icon: Upload },
       { id: 'lead-summary', label: 'Lead Summary', icon: PieChart, badge: pendingRequestsCount || null },
       { id: 'lead-reassignment', label: 'Lead Re-assignment', icon: Shuffle }

@@ -19,6 +19,7 @@ import {
   ChevronUp,
   LayoutDashboard,
   History,
+  Briefcase,
   Tag,
   Send,
   UserPlus,
@@ -50,6 +51,7 @@ import {
 
 const FEATURE_ICONS = {
   dashboard: LayoutDashboard,
+  'my-workspace': Briefcase,
   'lead-history': History,
   'disposition-shortcuts': Tag,
   'request-leads': Send,

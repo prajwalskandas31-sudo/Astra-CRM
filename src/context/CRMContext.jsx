@@ -557,7 +557,14 @@ export const CRM_FEATURES = [
     id: 'dashboard',
     name: 'CRM Dashboard & Active Pipeline',
     category: 'Core CRM & Pipeline',
-    description: 'Access the main CRM dashboard, calling actions, post-call outcome modal, and active leads pipeline table.',
+    description: 'Access the main CRM dashboard overview (team and lead summaries, Leads by Stage, Quick Access).',
+    defaultForRoles: ['Super Admin', 'Admin', 'Manager', 'Team Leader', 'Executive']
+  },
+  {
+    id: 'my-workspace',
+    name: 'My Workspace (Assigned Leads)',
+    category: 'Core CRM & Pipeline',
+    description: 'Open My Workspace under Leads: assigned leads with the disposition shortcuts dropdown, Call Disconnect / post-call outcome, and the Lead Assignment History tab.',
     defaultForRoles: ['Super Admin', 'Admin', 'Manager', 'Team Leader', 'Executive']
   },
   {
@@ -571,7 +578,7 @@ export const CRM_FEATURES = [
     id: 'disposition-shortcuts',
     name: 'Dynamic Disposition Shortcuts Bar',
     category: 'Core CRM & Pipeline',
-    description: 'Use and configure personalized disposition shortcut buttons on the dashboard.',
+    description: 'Use and configure the personal disposition shortcuts dropdown in My Workspace.',
     defaultForRoles: ['Super Admin', 'Admin', 'Manager', 'Team Leader', 'Executive']
   },
   {

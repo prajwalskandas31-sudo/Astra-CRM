@@ -27,6 +27,7 @@ const PERIODS = [
 
 // Blocks offered as Quick Access tiles, in this order (each shown only with Feature Access)
 const QUICK_ACCESS = [
+  { id: 'my-workspace', hint: 'Your assigned leads and call outcomes' },
   { id: 'lead-upload', hint: 'Upload Excel sheets and lead reports' },
   { id: 'lead-history', hint: 'Every lead and who it went to' },
   { id: 'lead-summary', hint: 'Lead pool and pending requests' },

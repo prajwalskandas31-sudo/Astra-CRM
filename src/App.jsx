@@ -47,6 +47,7 @@ import { lazyNamed } from './lib/lazyNamed';
 // app shell. Each becomes its own file; shared libraries (xlsx, motion) load with the first screen needing them.
 const LoginPage = lazyNamed(() => import('./components/LoginPage'), 'LoginPage');
 const CRMDashboard = lazyNamed(() => import('./components/CRMDashboard'), 'CRMDashboard');
+const MyWorkspace = lazyNamed(() => import('./components/MyWorkspace'), 'MyWorkspace');
 const UserDirectory = lazyNamed(() => import('./components/UserDirectory'), 'UserDirectory');
 const DispositionsManager = lazyNamed(() => import('./components/DispositionsManager'), 'DispositionsManager');
 const LeadUploadModule = lazyNamed(() => import('./components/LeadUploadModule'), 'LeadUploadModule');
@@ -99,7 +100,7 @@ const TAB_TITLES = Object.fromEntries(
 /** The open page lives in the URL hash (#paid-block, #team-performance/teams) so refresh and Back keep it. */
 const readHash = () => {
   try {
-    const [tab, section] = decodeURIComponent(window.location.hash.replace(/^#/, '')).split('/');
+    const [tab, section] = window.location.hash.replace(/^#/, '').split('/').map(decodeURIComponent);
     return ALL_TAB_IDS.includes(tab) ? { tab, section: section || null } : null;
   } catch {
     return null;
@@ -126,7 +127,7 @@ const AppContent = () => {
   // Keep the URL hash in step with the open page (a new history entry per page, so Back returns to it)
   React.useEffect(() => {
     if (!currentUser) return;
-    const hash = `#${activeTab}${activeSection ? `/${activeSection}` : ''}`;
+    const hash = `#${activeTab}${activeSection ? `/${encodeURIComponent(activeSection)}` : ''}`;
     if (window.location.hash === hash) return;
     const url = `${window.location.pathname}${window.location.search}${hash}`;
     if (window.location.hash) window.history.pushState(null, '', url);
@@ -248,6 +249,8 @@ const AppContent = () => {
     switch (activeTab) {
       case 'dashboard':
         return <CRMDashboard onOpenBlock={openTab} />;
+      case 'my-workspace':
+        return <MyWorkspace initialStage={activeSection} />;
       case 'lead-history':
         return <LeadHistoryBlock />;
       case 'directory':
