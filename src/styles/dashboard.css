@@ -176,9 +176,13 @@
   background-color: var(--bg-input); border: 1px solid var(--border-color); color: var(--text-primary);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
-.ws-shortcuts-select:hover { border-color: var(--accent); }
-.ws-shortcuts-select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft, rgba(99, 102, 241, 0.18)); }
-.ws-shortcuts-select.is-filtered { border-color: var(--accent); color: var(--accent); background-color: var(--accent-soft, var(--bg-input)); }
+.ws-shortcuts-select:hover { border-color: var(--accent) !important; }
+.ws-shortcuts-select:focus { outline: none; border-color: var(--accent) !important; box-shadow: 0 0 0 3px var(--accent-soft, rgba(99, 102, 241, 0.18)); }
+/* index.css styles every select with !important, so the filtered look needs it too */
+.ws-shortcuts-select.is-filtered {
+  border-color: var(--accent) !important; color: var(--text-primary) !important;
+  background-color: var(--accent-soft, var(--bg-input)) !important; box-shadow: inset 3px 0 0 var(--accent);
+}
 .ws-clear-btn {
   display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex-shrink: 0;
   border-radius: var(--radius-md); border: 1px solid var(--border-color); background: var(--bg-input); color: var(--text-secondary); cursor: pointer;
