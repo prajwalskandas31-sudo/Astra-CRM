@@ -3,6 +3,7 @@ import { useCRM } from '../context/CRMContext';
 import { useToast } from './ToastNotification';
 import { API_BASE_URL, isBackendEnabled, readErrorDetail } from '../services/backendConfig';
 import { ShieldCheck, Search, X, Download, PlayCircle, RefreshCw, AlertTriangle } from 'lucide-react';
+import { useCanDownload } from '../lib/downloadAccess';
 
 const formatTime = (iso) => (iso ? new Date(iso).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 
@@ -22,6 +23,7 @@ const StatusBadge = ({ status }) => {
  * Access comes from the Feature Access block; each user sees only the clients they can see elsewhere.
  */
 export const KraBlock = () => {
+  const canDownload = useCanDownload();
   const { authToken, sales = [] } = useCRM();
   const { showToast } = useToast();
   const [search, setSearch] = useState('');
@@ -210,9 +212,11 @@ export const KraBlock = () => {
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', gap: '8px' }}>
                           {rec && (
-                            <button className="btn-secondary" onClick={() => download(rec)} title={rec.fileName} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.78rem' }}>
-                              <Download size={13} /> KRA File
-                            </button>
+                            canDownload && (
+                              <button className="btn-secondary" onClick={() => download(rec)} title={rec.fileName} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.78rem' }}>
+                                <Download size={13} /> KRA File
+                              </button>
+                            )
                           )}
                           <button
                             className="btn-primary"

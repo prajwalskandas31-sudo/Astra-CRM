@@ -32,12 +32,12 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Response
 
 try:
     from backend import store, invoice
-    from backend.auth import get_current_user
+    from backend.auth import get_current_user, ensure_can_download
     from backend.running_account import IST
 except ImportError:
     import store
     import invoice
-    from auth import get_current_user
+    from auth import get_current_user, ensure_can_download
     from running_account import IST
 
 
@@ -242,6 +242,7 @@ def _attachment(content: bytes, media_type: str, filename: str) -> Response:
 
 @router.get("/{report_id}/docx")
 def download_docx(report_id: str, current_user: dict = Depends(require_access)):
+    ensure_can_download(current_user)
     doc = _get(report_id)
     return _attachment(build_docx(doc), "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                        _filename(doc, "docx"))
@@ -249,6 +250,7 @@ def download_docx(report_id: str, current_user: dict = Depends(require_access)):
 
 @router.get("/{report_id}/pdf")
 def download_pdf(report_id: str, current_user: dict = Depends(require_access)):
+    ensure_can_download(current_user)
     doc = _get(report_id)
     return _attachment(build_pdf(doc), "application/pdf", _filename(doc, "pdf"))
 

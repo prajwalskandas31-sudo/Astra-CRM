@@ -34,14 +34,14 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 
 try:
     from backend import store, salary, invoice, pdf_tables
-    from backend.auth import get_current_user
+    from backend.auth import get_current_user, ensure_can_download
     from backend.running_account import rupees, IST
 except ImportError:
     import store
     import salary
     import invoice
     import pdf_tables
-    from auth import get_current_user
+    from auth import get_current_user, ensure_can_download
     from running_account import rupees, IST
 
 
@@ -413,6 +413,7 @@ def _fmt(row: dict, v) -> str:
 
 @router.get("/pdf")
 def pdf(period: str = Query(...), rows: str = Query(""), current_user: dict = Depends(require_access)):
+    ensure_can_download(current_user)
     data = report(period)
     wanted = [k for k in rows.split(",") if k in ROW_KEYS] or [r[0] for r in ROWS]
     head1 = ["Sr. No.", "Particulars", "Details of Individual clients", "", "", "Details of Non-Individual clients", "", "",

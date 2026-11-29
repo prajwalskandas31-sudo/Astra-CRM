@@ -29,12 +29,12 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 
 try:
     from backend import report_style, store
-    from backend.auth import get_current_user, is_admin
+    from backend.auth import get_current_user, is_admin, ensure_can_download
     from backend.sync import team_ids
 except ImportError:
     import report_style
     import store
-    from auth import get_current_user, is_admin
+    from auth import get_current_user, is_admin, ensure_can_download
     from sync import team_ids
 
 
@@ -214,6 +214,7 @@ def trigger_kra(sale_id: str, current_user: dict = Depends(require_kra)):
 
 @router.get("/records/{record_id}/pdf")
 def download_pdf(record_id: str, current_user: dict = Depends(require_kra)):
+    ensure_can_download(current_user)
     record, file = store.get(RECORDS, record_id), store.get(FILES, record_id)
     if not record or not file or not _can_see(current_user, record.get("ownerId")):
         raise HTTPException(status_code=404, detail="That KRA file was not found.")

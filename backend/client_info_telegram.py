@@ -39,6 +39,9 @@ DEFAULT_GROUP_TITLE = "Client_information_page_updates"
 CHAT_ID_VALUE = "clientInfoTelegramChatId"  # found once from getUpdates, then kept in the database
 IST = timezone(timedelta(hours=5, minutes=30))
 MAX_MESSAGE_CHARS = 4096
+# Every review message says plainly which kind of client it is
+NEW_CLIENT_LABEL = "NEW CLIENT"
+OLD_CLIENT_LABEL = "OLD CLIENT"
 
 router = APIRouter(prefix="/api/client-info", tags=["client-info-telegram"])
 # Telegram carries the bot token in the URL, and httpx logs full URLs at INFO
@@ -261,6 +264,7 @@ def detail_lines(alert: ClientInfoAlert) -> list:
         ("Service Tenure", d.get("serviceTenure")),
         *([("Service Expiry", service_expiry(d) + (" (same as the active subscription)" if d.get("expiryInherited") is True else ""))]
           if service_expiry(d) else []),
+        ("Funds Credited To", d.get("creditedAccount") or "—"),
         ("Transaction No(s)", d.get("transactionNumbers")),
         ("Gross Sales", _rupees(d.get("grossSales"))),
         ("Net Sales", _rupees(d.get("netSales"))),
@@ -289,7 +293,7 @@ def fit(text: str) -> str:
 def build_message(alert: ClientInfoAlert, submitted_by: str, link: str, now: Optional[datetime] = None) -> str:
     d = alert.details or {}
     name = client_name(d)
-    lines = ["🆕 <b>Client Information Page: Sent to Review</b>", "", *detail_lines(alert), "",
+    lines = [f"🆕 <b>{NEW_CLIENT_LABEL}</b>", "<b>Client Information Page: Sent to Review</b>", "", *detail_lines(alert), "",
              *submission_lines(alert, submitted_by, now)]
     lines += [
         "",

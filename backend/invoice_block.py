@@ -24,12 +24,12 @@ from pydantic import BaseModel, Field
 
 try:
     from backend import store, invoice, reports
-    from backend.auth import get_current_user
+    from backend.auth import get_current_user, ensure_can_download
 except ImportError:
     import store
     import invoice
     import reports
-    from auth import get_current_user
+    from auth import get_current_user, ensure_can_download
 
 
 FEATURE_ID = "invoice-block"
@@ -195,6 +195,7 @@ def generate(sale_id: str, req: Generate, current_user: dict = Depends(require_a
 
 @router.get("/{sale_id}/pdf")
 def download(sale_id: str, current_user: dict = Depends(require_access)):
+    ensure_can_download(current_user)
     saved = store.get(INVOICES, sale_id) if SALE_ID_RE.fullmatch(sale_id or "") else None
     stored = store.get(INVOICE_FILES, sale_id) if saved else None
     if not stored or not stored.get("data"):

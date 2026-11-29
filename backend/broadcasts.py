@@ -25,10 +25,10 @@ from pydantic import BaseModel
 
 try:
     from backend import store
-    from backend.auth import require_roles, ADMIN_ROLES
+    from backend.auth import require_roles, require_feature, ADMIN_ROLES
 except ImportError:
     import store
-    from auth import require_roles, ADMIN_ROLES
+    from auth import require_roles, require_feature, ADMIN_ROLES
 
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -171,6 +171,101 @@ def active_recipients(segment: str) -> List[dict]:
 
 
 # ==========================================
+# Who each bot sends to (Telegram Control Block > Target Scope)
+# ==========================================
+TARGETS = "broadcastTargets"  # kv: {segment: {"scope", "service", "clients": [{"kind": "paid"|"lead", "id"}]}}
+DEMO_DISPOSITION = "Give Demo Call"
+MAX_SELECTED_CLIENTS = 5_000
+SCOPES = {
+    "selected": "Selected Clients",
+    "all_clients": "All Clients / All Services (every active client)",
+    "service": "One Service for All Clients",
+    "selected_service": "Selected Clients + One Service",
+    "ticked": "Segment ticks (previous setup)",
+}
+
+
+def bot4_segment(cfg: Optional[dict] = None) -> Optional[str]:
+    """The segment of Bot 4 (@Srin_vas_4_bot): TELEGRAM_BOT4_SEGMENT, else the 4th bot in TELEGRAM_BOTS."""
+    cfg = cfg or settings()
+    named = (_load_env().get("TELEGRAM_BOT4_SEGMENT") or "").strip()
+    if named:
+        return next((s for s in cfg["bots"] if _same_segment(s, named)), named)
+    bots = list(cfg["bots"])
+    return bots[3] if len(bots) >= 4 else None
+
+
+def _ticked_refs(segment: str) -> list:
+    return [{"kind": "paid", "id": c["id"]} for c in store.all(PAID_CLIENTS)
+            if c.get("id") and has_segment(c, segment) and is_active(c)]
+
+
+def target_for(segment: str, cfg: Optional[dict] = None) -> dict:
+    """The saved target of a bot. Until one is saved, Bot 4 sends to its currently ticked clients as its
+    selection, and the other bots keep using their segment ticks, so nothing changes on deploy."""
+    saved = (store.get_value(TARGETS) or {}).get(segment)
+    if isinstance(saved, dict) and saved.get("scope") in SCOPES:
+        return {"scope": saved["scope"], "service": saved.get("service") or "", "clients": list(saved.get("clients") or [])}
+    if segment == bot4_segment(cfg):
+        return {"scope": "selected", "service": "", "clients": _ticked_refs(segment)}
+    return {"scope": "ticked", "service": "", "clients": []}
+
+
+def demo_clients() -> List[dict]:
+    """Leads whose disposition is "Give Demo Call" (the Demo Clients sub-block), one entry per phone number."""
+    out, seen = [], set()
+    for lead in store.all("leads"):
+        if _same_segment(lead.get("disposition"), DEMO_DISPOSITION):
+            phone = normalize_phone(lead.get("phone"))
+            if phone and phone not in seen:
+                seen.add(phone)
+                out.append({"clientName": lead.get("contactPerson") or lead.get("clientName") or "", "phone": phone,
+                            "leadId": lead.get("id"), "demo": True})
+    return out
+
+
+def _resolve(ref: dict) -> Optional[dict]:
+    """A selected client: an active Paid client (an expired one gets no calls), or a lead from the CRM."""
+    if not isinstance(ref, dict) or not ref.get("id"):
+        return None
+    if ref.get("kind") == "lead":
+        lead = store.get("leads", str(ref["id"]))
+        phone = normalize_phone((lead or {}).get("phone"))
+        return {"clientName": lead.get("contactPerson") or lead.get("clientName") or "", "phone": phone} if phone else None
+    client = store.get(PAID_CLIENTS, str(ref["id"]))
+    phone = normalize_phone((client or {}).get("phone"))
+    return {"clientName": client.get("clientName") or "", "phone": phone} if phone and is_active(client) else None
+
+
+def recipients(segment: str, cfg: Optional[dict] = None) -> List[dict]:
+    """Everyone a call posted to this segment's bot goes to, one entry per phone number: the bot's target
+    scope, plus (for Bot 4) the Demo Clients."""
+    cfg = cfg or settings()
+    target = target_for(segment, cfg)
+    scope = target["scope"]
+    found: List[dict] = []
+    if scope == "ticked":
+        found += active_recipients(segment)
+    if scope in ("all_clients", "service", "selected_service"):
+        for client in store.all(PAID_CLIENTS):
+            phone = normalize_phone(client.get("phone"))
+            if not phone or not is_active(client):
+                continue
+            if scope == "all_clients" or _same_segment(client.get("serviceName"), target["service"]):
+                found.append({"clientName": client.get("clientName") or "", "phone": phone})
+    if scope in ("selected", "selected_service"):
+        found += [r for r in (_resolve(ref) for ref in target["clients"]) if r]
+    if segment == bot4_segment(cfg):
+        found += demo_clients()
+    out, seen = [], set()
+    for r in found:
+        if r["phone"] not in seen:
+            seen.add(r["phone"])
+            out.append(r)
+    return out
+
+
+# ==========================================
 # SMS gateway
 # ==========================================
 DLT_VAR = re.compile(r"\{\{(\d+)\}\}")
@@ -292,8 +387,10 @@ def broadcast(segment: str, call_text: str, posted_by: dict, test_only: bool = F
         problems.append(template_error)
     elif len(message) > cfg["max_chars"]:
         problems.append(f"Message is {len(message)} characters; the limit is {cfg['max_chars']}.")
-    clients = active_recipients(segment)
-    record.update({"message": message, "activeClients": len(clients)})
+    clients = recipients(segment, cfg)
+    target = target_for(segment, cfg)
+    record.update({"message": message, "activeClients": len(clients), "targetScope": SCOPES[target["scope"]],
+                   "demoClients": sum(1 for c in clients if c.get("demo"))})
 
     if problems:
         record.update({"status": "Not sent", "error": " ".join(problems), "sent": 0, "failed": 0, "results": []})
@@ -501,7 +598,7 @@ class PaidClientSync(BaseModel):
 
 
 @router.get("/api/paid-clients")
-def get_paid_clients(current_user: dict = Depends(require_roles(ADMIN_ROLES))):
+def get_paid_clients(current_user: dict = Depends(require_feature("telegram-control"))):
     return {"clients": store.all(PAID_CLIENTS), "deletedIds": store.get_value(DELETED_PAID, [])}
 
 
@@ -541,7 +638,7 @@ def delete_paid_client(paid_id: str, current_user: dict = Depends(require_roles(
 
 
 @router.get("/api/broadcasts")
-def get_broadcasts(current_user: dict = Depends(require_roles(ADMIN_ROLES))):
+def get_broadcasts(current_user: dict = Depends(require_feature("telegram-control"))):
     cfg = settings()
     segments = []
     shared = store.get_value(POLLER_STATUS, {})
@@ -557,7 +654,9 @@ def get_broadcasts(current_user: dict = Depends(require_roles(ADMIN_ROLES))):
             "botUsername": state.get("username"),
             "running": bool(state.get("username")) and alive,
             "error": state.get("error") if alive or not state else "No status from the bot worker for over 2 minutes",
-            "activeClients": len(active_recipients(segment)),
+            "activeClients": len(recipients(segment, cfg)),
+            "target": target_for(segment, cfg),
+            "isBot4": segment == bot4_segment(cfg),
         })
     senders = store.get_value(SENDERS, {})
     return {
@@ -573,11 +672,52 @@ def get_broadcasts(current_user: dict = Depends(require_roles(ADMIN_ROLES))):
             "allowedPhones": [mask_phone(p) for p in sorted(cfg["allowed_phones"])],
         },
         "segments": segments,
+        "scopes": SCOPES,
+        "bot4Segment": bot4_segment(cfg),
+        "demoClients": len(demo_clients()),
         "senders": [{"telegramUserId": uid, "name": s.get("name"), "phone": mask_phone(s.get("phone")),
                      "authorizedAt": s.get("authorizedAt"), "stillAllowed": s.get("phone") in cfg["allowed_phones"]}
                     for uid, s in senders.items()],
         "broadcasts": list(reversed(store.all(BROADCASTS)))[:MAX_LOGGED_BROADCASTS],
     }
+
+
+class ClientRef(BaseModel):
+    kind: str
+    id: str
+
+
+class BroadcastTarget(BaseModel):
+    scope: str
+    service: Optional[str] = ""
+    clients: List[ClientRef] = []
+
+
+@router.put("/api/broadcasts/targets/{segment}")
+def save_target(segment: str, req: BroadcastTarget, current_user: dict = Depends(require_feature("telegram-control"))):
+    """Who this segment's bot sends to: a target scope, the service for the service scopes, and the selected clients."""
+    cfg = settings()
+    bot = next((s for s in cfg["bots"] if _same_segment(s, segment)), None)
+    if not bot:
+        raise HTTPException(status_code=404, detail=f"No bot is configured for the segment '{segment}'.")
+    if req.scope not in SCOPES:
+        raise HTTPException(status_code=400, detail="Unknown target scope.")
+    service = (req.service or "").strip()[:120]
+    if req.scope in ("service", "selected_service") and not service:
+        raise HTTPException(status_code=400, detail="Choose the service whose clients get the calls.")
+    clients, seen = [], set()
+    for ref in req.clients:
+        key = (ref.kind, ref.id.strip())
+        if ref.kind in ("paid", "lead") and key[1] and key not in seen:
+            seen.add(key)
+            clients.append({"kind": ref.kind, "id": key[1][:200]})
+    if len(clients) > MAX_SELECTED_CLIENTS:
+        raise HTTPException(status_code=400, detail=f"Select at most {MAX_SELECTED_CLIENTS} clients.")
+    with store.update_value(TARGETS, {}) as box:
+        box[0] = {**(box[0] or {}), bot: {"scope": req.scope, "service": service, "clients": clients,
+                                          "updatedBy": current_user.get("name"),
+                                          "updatedAt": datetime.now(timezone.utc).isoformat()}}
+    return {"segment": bot, "target": target_for(bot, cfg), "recipients": len(recipients(bot, cfg))}
 
 
 class TestCall(BaseModel):

@@ -4,6 +4,7 @@ import { tableSheet, writeReport } from '../lib/reportExcel';
 import { useCRM } from '../context/CRMContext';
 import { CalendarClock, Download, Search } from 'lucide-react';
 import { parseSignDate, daysBetween, todayKey, toDateKey } from '../services/serviceTenure';
+import { useCanDownload } from '../lib/downloadAccess';
 
 // The e-Sign tenure counted here: one year from the day the client e-signed
 export const ESIGN_TENURE_DAYS = 365;
@@ -82,6 +83,7 @@ const statusOf = (r) => {
 
 /** E-Sign Block → Expired Client Data. */
 export const ExpiredClientData = () => {
+  const canDownload = useCanDownload();
   const { eSignRecords = [], paidClients = [], sales = [] } = useCRM();
   const [windowDays, setWindowDays] = useState('30');
   const [query, setQuery] = useState('');
@@ -133,10 +135,12 @@ export const ExpiredClientData = () => {
           <select value={windowDays} onChange={e => setWindowDays(e.target.value)} aria-label="Show clients">
             {WINDOWS.map(w => <option key={w.value} value={w.value}>{w.label}</option>)}
           </select>
-          <button type="button" className="btn-secondary" onClick={exportExcel} disabled={!rows.length}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-            <Download size={14} /> Excel
-          </button>
+          {canDownload && (
+            <button type="button" className="btn-secondary" onClick={exportExcel} disabled={!rows.length}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              <Download size={14} /> Excel
+            </button>
+          )}
         </div>
       </div>
 

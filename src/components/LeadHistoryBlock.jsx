@@ -18,6 +18,7 @@ import {
   Clock,
   Download
 } from 'lucide-react';
+import { useCanDownload } from '../lib/downloadAccess';
 
 // History entries carry YYYY-MM-DD dates (older ones may hold an ISO timestamp)
 const dayOf = (value) => String(value || '').slice(0, 10);
@@ -35,6 +36,7 @@ export const leadInRange = (lead, from, to) => {
 };
 
 export const LeadHistoryBlock = () => {
+  const canDownload = useCanDownload();
   const { leads, users, currentUser, simulatedRole } = useCRM();
   const { showToast } = useToast();
   const isSuperAdmin = simulatedRole === 'Super Admin' || currentUser?.role === 'Super Admin';
@@ -232,11 +234,13 @@ export const LeadHistoryBlock = () => {
             <X size={12} /> Clear Dates
           </button>
         )}
-        <button type="button" onClick={handleDownload} disabled={filteredLeads.length === 0} className="btn-secondary"
-          title="Download the leads shown and their assignment history in the selected date range (.xlsx)"
-          style={{ fontSize: '0.78rem', padding: '6px 12px', height: '36px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-          <Download size={13} /> Download Excel
-        </button>
+        {canDownload && (
+          <button type="button" onClick={handleDownload} disabled={filteredLeads.length === 0} className="btn-secondary"
+            title="Download the leads shown and their assignment history in the selected date range (.xlsx)"
+            style={{ fontSize: '0.78rem', padding: '6px 12px', height: '36px', display: 'flex', alignItems: 'center', gap: '5px' }}>
+            <Download size={13} /> Download Excel
+          </button>
+        )}
         <div style={{ display: 'flex', alignItems: 'center', marginLeft: 'auto', gap: '6px', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
           <span style={{ background: 'var(--accent-soft)', color: 'var(--accent-primary)', borderRadius: 'var(--radius-full)', padding: '3px 10px', fontWeight: 700, fontSize: '0.82rem' }}>{filteredLeads.length}</span>
           of {historyLeads.length} leads

@@ -48,3 +48,57 @@ export const checkPanExists = async (rawPan, leadId, localData) => {
 
 export const panDuplicateMessage = (source) =>
   `PAN number already exists in the system (${source || 'existing record'}).`;
+
+/** New Client with a PAN already on file: the rest of the page is locked. */
+export const PAN_BLOCKED_MESSAGE = 'Details already exists, contact super admin.';
+
+// ─── Transaction / UTR numbers ────────────────────────────────────────────────
+export const TXN_DUPLICATE_MESSAGE = 'Transaction number already exists, kindly contact system administrator.';
+
+export const normalizeTxn = (txn) => String(txn || '').replace(/\s+/g, '').toUpperCase();
+
+const txnsOf = (doc) => [doc, doc?.clientInfo, doc?.fullClientInfo]
+  .filter(Boolean)
+  .flatMap(src => [...(Array.isArray(src.transactionNumbers) ? src.transactionNumbers : []), src.transactionId])
+  .map(normalizeTxn)
+  .filter(t => t && t !== 'N/A');
+
+const authGet = async (path, fallbackError) => {
+  const token = localStorage.getItem('crm_token') || '';
+  const res = await fetch(`${API_BASE_URL}${path}`, { headers: { 'Authorization': `Bearer ${token}` } });
+  if (!res.ok) throw new Error(await readErrorDetail(res, fallbackError));
+  return res.json();
+};
+
+/** Resolves to { exists }. Checks every client's record (New and Old). Throws only when the server could not be asked. */
+export const checkTxnExists = async (rawTxn, leadId, { leads = [], sales = [], paidClients = [], eSignRecords = [] } = {}) => {
+  const txn = normalizeTxn(rawTxn);
+  if (!txn) return { exists: false };
+  if (!isBackendEnabled()) {
+    const sources = [[paidClients, d => d.leadId], [eSignRecords, d => d.leadId],
+      [sales.filter(s => !isTurnedDown(s)), d => d.leadId], [leads, d => d.id]];
+    return { exists: sources.some(([records, leadOf]) => (records || []).some(d => !(leadId && leadOf(d) === leadId) && txnsOf(d).includes(txn))) };
+  }
+  return authGet(`/sync/txn-check?${new URLSearchParams({ txn, leadId: leadId || '' })}`, 'Transaction number check failed');
+};
+
+// ─── Old Client: fill identity & contact details from the CRM by PAN ──────────
+const DETAIL_FIELDS = ['clientCategory', 'clientPrefix', 'clientName', 'firmName', 'gstin', 'email', 'phone2', 'clientState'];
+
+/** Resolves to { found, details? } with the client's identity & contact fields already on file for this PAN. */
+export const fetchPanDetails = async (rawPan, leadId, { leads = [], sales = [], paidClients = [], eSignRecords = [] } = {}) => {
+  const pan = normalizePan(rawPan);
+  if (!PAN_PATTERN.test(pan)) return { found: false };
+  if (!isBackendEnabled()) {
+    const docs = [...leads, ...eSignRecords, ...paidClients, ...sales.filter(s => !isTurnedDown(s))].filter(d => pansOf(d).includes(pan));
+    if (!docs.length) return { found: false };
+    const details = {};
+    docs.forEach(d => {
+      const merged = { ...d, ...(d.clientInfo || {}), ...(d.fullClientInfo || {}) };
+      if (!merged.clientName) merged.clientName = merged.contactPerson;
+      DETAIL_FIELDS.forEach(k => { if (merged[k]) details[k] = String(merged[k]); });
+    });
+    return { found: true, details };
+  }
+  return authGet(`/sync/pan-details?${new URLSearchParams({ pan, leadId: leadId || '' })}`, 'Could not look up the PAN');
+};

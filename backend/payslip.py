@@ -30,12 +30,12 @@ from reportlab.platypus import Paragraph
 
 try:
     from backend import store, salary, invoice
-    from backend.auth import get_current_user
+    from backend.auth import get_current_user, ensure_can_download
 except ImportError:
     import store
     import salary
     import invoice
-    from auth import get_current_user
+    from auth import get_current_user, ensure_can_download
 
 router = APIRouter(prefix="/api/payslip", tags=["payslip"])
 
@@ -499,6 +499,7 @@ def get_payslip(userId: str = Query(...), month: str = Query(...), payDate: str 
 @router.get("/pdf")
 def payslip_pdf(userId: str = Query(...), month: str = Query(...), payDate: str = Query(""),
                 current_user: dict = Depends(require_access)):
+    ensure_can_download(current_user)
     p = build(userId, month, payDate)
     return Response(render_pdf(p), media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="{file_name(p)}"'})

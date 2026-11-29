@@ -4,6 +4,7 @@ import { reportSheet, tableSheet, writeReport } from '../lib/reportExcel';
 import { useToast } from './ToastNotification';
 import { loadClientFee, saveClientFee, downloadClientFeePdf } from '../services/accountsService';
 import { ClipboardList, RefreshCw, FileSpreadsheet, FileText, Loader2, Save, RotateCcw, AlertTriangle } from 'lucide-react';
+import { useCanDownload } from '../lib/downloadAccess';
 
 // Audit Report Blocks (backend/audit_report.py). Sub-block: Client and Fee Details, the half-yearly
 // format. The CRM fills in what it can; any value can be typed over (and reset), then downloaded.
@@ -117,6 +118,7 @@ const Cell = ({ row, k, value, auto, edited, onChange, onReset, wide }) => (
 );
 
 const ClientFeeDetails = () => {
+  const canDownload = useCanDownload();
   const { showToast } = useToast();
   const now = useMemo(currentPeriod, []);
   const [fy, setFy] = useState(now.fy);
@@ -213,12 +215,16 @@ const ClientFeeDetails = () => {
         <button className="btn-primary" onClick={save} disabled={!dirty || saving} style={{ display: 'flex', alignItems: 'center', gap: '6px', height: '36px' }}>
           {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Save
         </button>
-        <button className="btn-secondary" disabled={!data} onClick={() => excel(allKeys)} style={{ display: 'flex', alignItems: 'center', gap: '6px', height: '36px' }} title="Whole report, plus a sheet of clients for each counted row">
-          <FileSpreadsheet size={14} /> Download Excel
-        </button>
-        <button className="btn-secondary" disabled={!data} onClick={() => pdf(allKeys)} style={{ display: 'flex', alignItems: 'center', gap: '6px', height: '36px' }}>
-          <FileText size={14} /> Download PDF
-        </button>
+        {canDownload && (
+          <button className="btn-secondary" disabled={!data} onClick={() => excel(allKeys)} style={{ display: 'flex', alignItems: 'center', gap: '6px', height: '36px' }} title="Whole report, plus a sheet of clients for each counted row">
+            <FileSpreadsheet size={14} /> Download Excel
+          </button>
+        )}
+        {canDownload && (
+          <button className="btn-secondary" disabled={!data} onClick={() => pdf(allKeys)} style={{ display: 'flex', alignItems: 'center', gap: '6px', height: '36px' }}>
+            <FileText size={14} /> Download PDF
+          </button>
+        )}
       </div>
 
       {data && (
@@ -241,7 +247,7 @@ const ClientFeeDetails = () => {
                 <th colSpan={3} style={th}>Details of Individual clients</th>
                 <th colSpan={3} style={th}>Details of Non-Individual clients</th>
                 <th rowSpan={2} style={th}>Total (A+B+C+D+E+F)</th>
-                <th rowSpan={2} style={th}>Download</th>
+                {canDownload && <th rowSpan={2} style={th}>Download</th>}
               </tr>
               <tr>
                 {['Resident (A)', 'Non-Resident (B)', 'FPI (C)', 'Resident (D)', 'Non-Resident (E)', 'FPI (F)'].map(t => <th key={t} style={th}>{t}</th>)}
@@ -284,7 +290,7 @@ const ClientFeeDetails = () => {
                     </td>
                   )}
                   <td style={{ textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>{r.kind === 'text' ? '' : fmt(r, r.total)}</td>
-                  <td><RowDownloads k={r.key} /></td>
+                  {canDownload && <td><RowDownloads k={r.key} /></td>}
                 </tr>
               ))}
             </tbody>

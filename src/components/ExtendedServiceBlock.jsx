@@ -6,6 +6,8 @@ import {
   loadExtendedService, assignExtendedService, resendExtendedServiceInvoice, downloadExtendedServiceInvoice
 } from '../services/extendedServiceService';
 import { confirmAsync } from './ConfirmDialog';
+import { useCanDownload } from '../lib/downloadAccess';
+import { SERVICE_TENURES } from './ClientInformationModal';
 
 const btn = { display: 'inline-flex', alignItems: 'center', gap: '6px' };
 const inr = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
@@ -22,6 +24,7 @@ const serviceValue = (s) => Number(String(s?.value ?? '').replace(/[₹,\s]/g, '
  * (Paid / Telegram), generates its invoice and emails it to the client from the Email Block's sender.
  */
 export const ExtendedServiceBlock = () => {
+  const canDownload = useCanDownload();
   const { services = [] } = useCRM();
   const { showToast } = useToast();
   const [limitInput, setLimitInput] = useState('');
@@ -30,6 +33,7 @@ export const ExtendedServiceBlock = () => {
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState({}); // clientKey -> serviceId
+  const [pickedTenure, setPickedTenure] = useState({}); // clientKey -> service tenure
   const [busy, setBusy] = useState('');
 
   const load = useCallback(async (limit = null) => {
@@ -77,16 +81,22 @@ export const ExtendedServiceBlock = () => {
       showToast(`'${service.name}' has no Value (₹) in the Service Master; set one so the invoice can be issued.`, 'error');
       return;
     }
-    if (!await confirmAsync(`Assign '${service.name}' to ${client.clientName}?\n\nThe service goes live in Paid / Telegram, an invoice for ${inr(serviceValue(service))} (GST included) is generated, and it is emailed to ${client.email || 'the client'}.`, { confirmLabel: 'Assign service' })) return;
+    const tenure = pickedTenure[client.clientKey];
+    if (!tenure) {
+      showToast('Select the Service Tenure for this service.', 'error');
+      return;
+    }
+    if (!await confirmAsync(`Assign '${service.name}' (${tenure}) to ${client.clientName}?\n\nThe service goes live in Paid / Telegram, an invoice for ${inr(serviceValue(service))} (GST included) is generated, and it is emailed to ${client.email || 'the client'}.`, { confirmLabel: 'Assign service' })) return;
     setBusy(client.clientKey);
     try {
-      const res = await assignExtendedService({ clientKey: client.clientKey, serviceId, limit: data.limit });
+      const res = await assignExtendedService({ clientKey: client.clientKey, serviceId, limit: data.limit, serviceTenure: tenure });
       if (res.emailStatus === 'sent') {
         showToast(`${service.name} assigned to ${client.clientName}. Invoice ${res.invoiceNumber} emailed to ${res.emailedTo}.`, 'success');
       } else {
         showToast(`${service.name} assigned and invoice ${res.invoiceNumber} generated, but the email failed: ${res.emailError}. Use Resend.`, 'error');
       }
       setPicked(p => ({ ...p, [client.clientKey]: '' }));
+      setPickedTenure(p => ({ ...p, [client.clientKey]: '' }));
       await load(data.limit);
     } catch (err) {
       showToast(`Not assigned: ${err.message}`, 'error');
@@ -183,16 +193,24 @@ export const ExtendedServiceBlock = () => {
                   )}
                 </td>
                 <td>
-                  <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-                    <select value={picked[c.clientKey] || ''} onChange={e => setPicked(p => ({ ...p, [c.clientKey]: e.target.value }))}
-                      aria-label={`Service for ${c.clientName}`} style={{ minWidth: '180px' }}>
-                      <option value="">— Select service —</option>
-                      {pricedServices.map(s => (
-                        <option key={s.id} value={s.id}>{s.name}{serviceValue(s) ? ` (${inr(serviceValue(s))})` : ' (no value set)'}</option>
-                      ))}
-                    </select>
+                  <div style={{ display: 'flex', gap: '6px', alignItems: 'flex-start', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      <select value={picked[c.clientKey] || ''} onChange={e => setPicked(p => ({ ...p, [c.clientKey]: e.target.value }))}
+                        aria-label={`Service for ${c.clientName}`} style={{ minWidth: '180px' }}>
+                        <option value="">— Select service —</option>
+                        {pricedServices.map(s => (
+                          <option key={s.id} value={s.id}>{s.name}{serviceValue(s) ? ` (${inr(serviceValue(s))})` : ' (no value set)'}</option>
+                        ))}
+                      </select>
+                      {/* Service Tenure for the chosen service: it runs this long from today */}
+                      <select value={pickedTenure[c.clientKey] || ''} onChange={e => setPickedTenure(p => ({ ...p, [c.clientKey]: e.target.value }))}
+                        aria-label={`Service tenure for ${c.clientName}`} style={{ minWidth: '180px' }}>
+                        <option value="">— Select service tenure —</option>
+                        {SERVICE_TENURES.map(t => <option key={t} value={t}>{t}</option>)}
+                      </select>
+                    </div>
                     <button type="button" className="btn-primary" style={{ ...btn, padding: '5px 10px', fontSize: '0.78rem' }}
-                      disabled={!picked[c.clientKey] || busy === c.clientKey} onClick={() => handleAssign(c)}>
+                      disabled={!picked[c.clientKey] || !pickedTenure[c.clientKey] || busy === c.clientKey} onClick={() => handleAssign(c)}>
                       <Send size={12} /> {busy === c.clientKey ? 'Assigning…' : 'Assign & Email Invoice'}
                     </button>
                   </div>
@@ -208,10 +226,12 @@ export const ExtendedServiceBlock = () => {
                         {a.emailStatus === 'sent'
                           ? <span style={{ color: '#10b981', ...btn }}><CheckCircle2 size={12} /> Emailed to {a.emailedTo}</span>
                           : <span style={{ color: '#ef4444' }} title={a.emailError || ''}>Email not sent</span>}
-                        <button type="button" className="btn-secondary" style={{ ...btn, padding: '2px 7px', fontSize: '0.72rem' }}
-                          onClick={() => downloadExtendedServiceInvoice(a.id, a.invoiceNumber).catch(err => showToast(err.message, 'error'))}>
-                          <Download size={11} /> PDF
-                        </button>
+                        {canDownload && (
+                          <button type="button" className="btn-secondary" style={{ ...btn, padding: '2px 7px', fontSize: '0.72rem' }}
+                            onClick={() => downloadExtendedServiceInvoice(a.id, a.invoiceNumber).catch(err => showToast(err.message, 'error'))}>
+                            <Download size={11} /> PDF
+                          </button>
+                        )}
                         {a.emailStatus !== 'sent' && (
                           <button type="button" className="btn-secondary" style={{ ...btn, padding: '2px 7px', fontSize: '0.72rem' }}
                             disabled={busy === a.id} onClick={() => handleResend(a)}>

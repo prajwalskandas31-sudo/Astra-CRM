@@ -11,8 +11,10 @@ import {
   Activity, Eye, ExternalLink, RefreshCw, ChevronRight, Sparkles, Building2,
   Minus, Plus, History
 } from 'lucide-react';
+import { useCanDownload } from '../lib/downloadAccess';
 
 export const LeadReassignmentView = () => {
+  const canDownload = useCanDownload();
   const { users, leads, dispositions, reassignLeadsFiltered, simulatedRole, hasPermission } = useCRM();
   const { showToast } = useToast();
 
@@ -1167,45 +1169,53 @@ ${dailyAuditEvents.slice(0, 10).map((ev, i) => `${i + 1}. [${ev.contactPerson} /
               </>
             ) : (
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={exportEodToExcel}
-                  style={{ padding: '6px 12px', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '6px' }}
-                  title="Export complete report to Excel (.xlsx)"
-                >
-                  <FileSpreadsheet size={14} color="#10b981" /> Export Excel
-                </button>
+                {canDownload && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={exportEodToExcel}
+                    style={{ padding: '6px 12px', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '6px' }}
+                    title="Export complete report to Excel (.xlsx)"
+                  >
+                    <FileSpreadsheet size={14} color="#10b981" /> Export Excel
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={exportEodToCSV}
-                  style={{ padding: '6px 12px', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '6px' }}
-                  title="Export audit logs to CSV (.csv)"
-                >
-                  <Download size={14} color="#38bdf8" /> Export CSV
-                </button>
+                {canDownload && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={exportEodToCSV}
+                    style={{ padding: '6px 12px', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '6px' }}
+                    title="Export audit logs to CSV (.csv)"
+                  >
+                    <Download size={14} color="#38bdf8" /> Export CSV
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={copyEodBriefing}
-                  style={{ padding: '6px 12px', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '6px' }}
-                  title="Copy briefing to clipboard for WhatsApp / Slack"
-                >
-                  {isCopied ? <Check size={14} color="#10b981" /> : <Copy size={14} />} {isCopied ? 'Copied!' : 'Copy Brief'}
-                </button>
+                {canDownload && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={copyEodBriefing}
+                    style={{ padding: '6px 12px', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '6px' }}
+                    title="Copy briefing to clipboard for WhatsApp / Slack"
+                  >
+                    {isCopied ? <Check size={14} color="#10b981" /> : <Copy size={14} />} {isCopied ? 'Copied!' : 'Copy Brief'}
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => window.print()}
-                  style={{ padding: '6px 12px', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '6px' }}
-                  title="Print or Save as PDF"
-                >
-                  <Printer size={14} /> Print / PDF
-                </button>
+                {canDownload && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => window.print()}
+                    style={{ padding: '6px 12px', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '6px' }}
+                    title="Print or Save as PDF"
+                  >
+                    <Printer size={14} /> Print / PDF
+                  </button>
+                )}
 
                 <button
                   type="button"

@@ -10,6 +10,7 @@ import {
   Contact, Search, X, FileSignature, Receipt, Download, MessageSquareWarning, Upload, Pencil, Check, CalendarRange, Loader2,
   CheckCircle2, XCircle, Send, Lock
 } from 'lucide-react';
+import { useCanDownload } from '../lib/downloadAccess';
 
 // Client Master: look a client up by PAN or mobile number (backend/client_master.py).
 
@@ -354,6 +355,7 @@ const ClientStatusOverview = ({ status, onChanged }) => {
 };
 
 export const ClientMasterBlock = () => {
+  const canDownload = useCanDownload();
   const { showToast } = useToast();
   const [query, setQuery] = useState('');
   const [result, setResult] = useState(null);
@@ -506,9 +508,11 @@ export const ClientMasterBlock = () => {
                         <td style={{ fontSize: '0.8rem' }}>{[inv.serviceName, inv.serviceTenure && `(${inv.serviceTenure})`].filter(Boolean).join(' ') || '—'}</td>
                         <td style={{ fontSize: '0.8rem' }}>{inv.grossSales ? rupees(inv.grossSales) : '—'}</td>
                         <td>
-                          <button type="button" className="btn-secondary" onClick={() => getInvoice(inv)} style={{ padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem' }}>
-                            <Download size={13} /> Download
-                          </button>
+                          {canDownload && (
+                            <button type="button" className="btn-secondary" onClick={() => getInvoice(inv)} style={{ padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem' }}>
+                              <Download size={13} /> Download
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))}

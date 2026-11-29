@@ -7,6 +7,7 @@ read and write which records, enforced here on every pull and push, so a browser
 receives the records its user may see.
 """
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass
@@ -17,12 +18,12 @@ from pydantic import BaseModel
 
 try:
     from backend import store
-    from backend.auth import get_current_user, is_admin, role_rank
+    from backend.auth import get_current_user, is_admin, role_rank, explicitly_granted
     from backend.broadcasts import DELETED_PAID, forget_paid_client
     from backend import sale_review
 except ImportError:
     import store
-    from auth import get_current_user, is_admin, role_rank
+    from auth import get_current_user, is_admin, role_rank, explicitly_granted
     from broadcasts import DELETED_PAID, forget_paid_client
     import sale_review
 
@@ -88,6 +89,9 @@ class Policy:
     check: Optional[Callable[[dict, Optional[dict], Optional[dict]], Optional[str]]] = None  # (user, old, new|None) -> error
     on_delete: Optional[Callable[[str], None]] = None  # replaces the plain delete
     on_write: Optional[Callable[[Optional[dict], dict], None]] = None  # (old, new) after a saved change, same transaction
+    # Feature Access blocks whose explicit grant gives a non-admin the whole collection (read, and ADMIN / SCOPED
+    # writes) exactly as an Admin has it: a granted block shows all of its records, not an empty or team-only list
+    features: tuple = ()
 
 
 # Exact values the CRM screens use when a sale is submitted, and when one is sent back.
@@ -403,22 +407,27 @@ def _login_disclaimer_check(user: dict, old: Optional[dict], new: Optional[dict]
 
 
 POLICIES: Dict[str, Policy] = {
-    "leads": Policy(read=SCOPED, write=SCOPED, owner=_lead_owner, delete_min_rank=role_rank("Team Leader")),
+    "leads": Policy(read=SCOPED, write=SCOPED, owner=_lead_owner, delete_min_rank=role_rank("Team Leader"),
+                    features=("lead-reassignment", "lead-summary")),
     "sales": Policy(read=SCOPED, write=SCOPED, check=_sale_check, on_write=sale_review.on_sale_write,
-                    owner=lambda s: s.get("submittedByUserId") or s.get("employeeId")),
+                    owner=lambda s: s.get("submittedByUserId") or s.get("employeeId"), features=("sale-approvals",)),
     "assignmentInstances": Policy(read=SCOPED, write=SCOPED, delete_min_rank=role_rank("Team Leader"),
-                                  owner=lambda i: i.get("assignedToId") or i.get("assigned_user_id")),
+                                  owner=lambda i: i.get("assignedToId") or i.get("assigned_user_id"),
+                                  features=("lead-reassignment", "lead-upload-bulk", "lead-upload-reports")),
     "leadRequests": Policy(read=SCOPED, write=SCOPED, owner=lambda r: r.get("requestedByUserId")),
     "notifications": Policy(read=EVERYONE, write=EVERYONE, visible=_notification_visible, check=_notification_check),
     "userShortcutSettings": Policy(read=SCOPED, write=SCOPED, owner=lambda s: s.get("userId")),
-    "masterRecords": Policy(read=ADMIN, write=ADMIN),
-    "eSignRecords": Policy(read=ADMIN, write=ADMIN),
+    "masterRecords": Policy(read=ADMIN, write=ADMIN, features=("lead-upload-bulk", "lead-upload-reports")),
+    "eSignRecords": Policy(read=ADMIN, write=ADMIN, features=("esign-block", "sale-approvals")),
     # Executives, Team Leaders and Managers read the Paid clients of their own team's sales
     "paidClients": Policy(read=SCOPED, write=ADMIN, check=_paid_check, on_delete=forget_paid_client,
-                          owner=lambda p: p.get("submittedByUserId")),
+                          owner=lambda p: p.get("submittedByUserId"),
+                          features=("paid-block", "telegram-control", "send-welcome-kit")),
     # Team Performance Tracking block
-    "callStats": Policy(read=SCOPED, write=SCOPED, owner=lambda c: c.get("userId"), check=_call_stats_check),
-    "attendance": Policy(read=SCOPED, write=SCOPED, owner=lambda a: a.get("userId"), check=_attendance_check),
+    "callStats": Policy(read=SCOPED, write=SCOPED, owner=lambda c: c.get("userId"), check=_call_stats_check,
+                        features=("team-monitoring",)),
+    "attendance": Policy(read=SCOPED, write=SCOPED, owner=lambda a: a.get("userId"), check=_attendance_check,
+                         features=("team-monitoring",)),
     "services": Policy(read=EVERYONE, write=SUPER_ADMIN, check=_service_check),
     "userCustomFields": Policy(read=EVERYONE, write=SUPER_ADMIN),
     # Key/value collections: one record {"id": key, "value": ...} per top-level key
@@ -432,7 +441,8 @@ POLICIES: Dict[str, Policy] = {
     # "Company Assets Provided" items offered in Add User (max 10)
     "companyAssets": Policy(read=EVERYONE, write=SUPER_ADMIN, check=_company_asset_check),
     # Records for Research Recommendations block (Admins and the Super Admin keep it)
-    "researchRecommendations": Policy(read=ADMIN, write=ADMIN, check=_research_recommendation_check),
+    "researchRecommendations": Policy(read=ADMIN, write=ADMIN, check=_research_recommendation_check,
+                                      features=("research-recommendations",)),
 }
 
 for _collection, _rules in POLICIES.items():
@@ -453,6 +463,15 @@ class _Viewer:
         self.user = user
         self.admin = is_admin(user)
         self._team = None
+        self._full = {}
+
+    def full(self, policy: Policy) -> bool:
+        """Admin-level access to this collection: an Admin, or granted one of its blocks in Feature Access."""
+        if self.admin or not policy.features:
+            return self.admin
+        if policy.features not in self._full:
+            self._full[policy.features] = explicitly_granted(self.user, *policy.features)
+        return self._full[policy.features]
 
     @property
     def team(self) -> set:
@@ -461,9 +480,9 @@ class _Viewer:
         return self._team
 
     def can_read(self, policy: Policy, owner: Optional[str], doc: Optional[dict]) -> bool:
-        if policy.read == ADMIN and not self.admin:
+        if policy.read == ADMIN and not self.full(policy):
             return False
-        if policy.read == SCOPED and not self.admin and owner not in self.team:
+        if policy.read == SCOPED and not self.full(policy) and owner not in self.team:
             return False
         return not (policy.visible and doc is not None and not policy.visible(self.user, doc))
 
@@ -475,9 +494,9 @@ class _Viewer:
         role = self.user["role"]
         if policy.write == SUPER_ADMIN and role != "Super Admin":
             return "Only a Super Admin can change this."
-        if policy.write == ADMIN and not self.admin:
+        if policy.write == ADMIN and not self.full(policy):
             return "Only an Admin or Super Admin can change this."
-        if policy.write == SCOPED and not self.admin:
+        if policy.write == SCOPED and not self.full(policy):
             for doc in (old, new):
                 if doc is not None and policy.owner(doc) not in self.team:
                     return "This record belongs to someone outside your team."
@@ -514,8 +533,8 @@ def pull(collections: str = Query(..., description="Comma-separated collection n
         parts = []
         for name, policy in policies.items():
             items = []
-            if policy.read != ADMIN or viewer.admin:
-                owners = None if (policy.read != SCOPED or viewer.admin) else viewer.team
+            if policy.read != ADMIN or viewer.full(policy):
+                owners = None if (policy.read != SCOPED or viewer.full(policy)) else viewer.team
                 if policy.visible or policy.redact:
                     items = [json.dumps(viewer.present(policy, doc)) for doc in store.all(name, owners)
                              if viewer.can_read(policy, None, doc)]
@@ -529,9 +548,9 @@ def pull(collections: str = Query(..., description="Comma-separated collection n
 
     scopes = {}
     for name, policy in policies.items():
-        if policy.read == ADMIN and not viewer.admin:
+        if policy.read == ADMIN and not viewer.full(policy):
             continue
-        scopes[name] = viewer.team if (policy.read == SCOPED and not viewer.admin) else None
+        scopes[name] = viewer.team if (policy.read == SCOPED and not viewer.full(policy)) else None
     feed = store.changes(scopes, since)
     items = {n: [] for n in names}
     deleted = {n: [] for n in names}
@@ -641,9 +660,27 @@ def _pans_of(doc: dict) -> set:
     return {str(p).replace(" ", "").upper() for p in found if p}
 
 
-# Every PAN a record holds is indexed, so the check below is an index lookup, not a scan of each record's JSON
+def normalize_txn(value) -> str:
+    """A transaction / UTR number as compared for duplicates: no spaces, upper case."""
+    return re.sub(r"\s+", "", str(value or "")).upper()
+
+
+def _txns_of(doc: dict) -> set:
+    found = []
+    for src in (doc, doc.get("clientInfo"), doc.get("fullClientInfo")):
+        if not isinstance(src, dict):
+            continue
+        numbers = src.get("transactionNumbers")
+        found += numbers if isinstance(numbers, list) else []
+        found.append(src.get("transactionId"))
+    return {normalize_txn(t) for t in found if isinstance(t, (str, int)) and normalize_txn(t) not in ("", "N/A")}
+
+
+# Every PAN and transaction number a record holds is indexed, so the checks below are index lookups,
+# not a scan of each record's JSON
 for _collection, _label in PAN_SOURCES:
-    store.register_keys(_collection, "pan-v1", lambda doc: [("pan", p) for p in _pans_of(doc)])
+    store.register_keys(_collection, "pan-txn-v1",
+                        lambda doc: [("pan", p) for p in _pans_of(doc)] + [("txn", t) for t in _txns_of(doc)])
 
 
 def _counts_as_on_file(collection: str, doc: dict) -> bool:
@@ -671,3 +708,92 @@ def pan_check(pan: str = Query(..., max_length=20), leadId: str = Query("", max_
             if pan in _pans_of(doc) and _counts_as_on_file(collection, doc):
                 return {"exists": True, "source": label}
     return {"exists": False}
+
+
+TXN_DUPLICATE = "Transaction number already exists, kindly contact system administrator."
+
+
+@router.get("/txn-check")
+def txn_check(txn: str = Query(..., max_length=100), leadId: str = Query("", max_length=200),
+              current_user: dict = Depends(get_current_user)):
+    """Whether a transaction / UTR number is already on any client's record (New or Old Client), whoever's
+    team holds it. Yes/no only. This lead's own earlier submission does not count."""
+    value = normalize_txn(txn)
+    if not value:
+        raise HTTPException(status_code=400, detail="Enter a transaction number.")
+    for collection, _label in PAN_SOURCES:
+        for doc in store.find_by_key(collection, "txn", value):
+            own = doc.get("id") if collection == "leads" else doc.get("leadId")
+            if leadId and own == leadId:
+                continue
+            if value in _txns_of(doc) and _counts_as_on_file(collection, doc):
+                return {"exists": True, "message": TXN_DUPLICATE}
+    return {"exists": False}
+
+
+# The fields an Old Client's PAN fills in: sections 1 (identity) and 2 (contact) of the Client Information page.
+# Phone Number 1 always comes from the lead, so it is not among them.
+PAN_DETAIL_FIELDS = ("clientCategory", "clientPrefix", "clientName", "firmName", "gstin", "email", "phone2", "clientState")
+
+
+def _when(doc: dict) -> str:
+    return str(doc.get("updatedAt") or doc.get("createdAt") or doc.get("submittedAt") or doc.get("date") or "")
+
+
+PAN_LOOKUPS = "panDetailsLookups"  # kv: {userId: [epoch seconds of recent lookups]}
+PAN_LOOKUP_LIMIT = 30              # per user per hour
+_pan_log = logging.getLogger("pan_details")
+
+
+def _count_pan_lookup(user_id: str) -> bool:
+    """Record one lookup; False when the user already made PAN_LOOKUP_LIMIT in the last hour."""
+    now = time.time()
+    with store.update_value(PAN_LOOKUPS, {}) as box:
+        lookups = box[0] or {}
+        recent = [t for t in lookups.get(user_id, []) if now - t < 3600]
+        if len(recent) >= PAN_LOOKUP_LIMIT:
+            return False
+        lookups[user_id] = recent + [now]
+        box[0] = {u: ts for u, ts in lookups.items() if any(now - t < 3600 for t in ts)}
+    return True
+
+
+@router.get("/pan-details")
+def pan_details(pan: str = Query(..., max_length=20), leadId: str = Query("", max_length=200),
+                current_user: dict = Depends(get_current_user)):
+    """Old Client: the client's identity and contact details already in the CRM for this exact PAN (newest
+    record first), so the page fills them in. Only the fields of those two sections are returned.
+
+    The client may have been sold by another team, so the lookup is not limited to the user's own records.
+    Instead it is tied to the Client Information page: it needs a lead the user can open, is limited to
+    PAN_LOOKUP_LIMIT an hour per user, and every lookup is logged."""
+    pan = pan.replace(" ", "").upper()
+    if not PAN_PATTERN.fullmatch(pan):
+        raise HTTPException(status_code=400, detail="Enter a valid 10-character PAN (e.g. ABCDE1234F).")
+    lead = store.get("leads", leadId) if leadId else None
+    if not lead or not _Viewer(current_user).can_read(POLICIES["leads"], _lead_owner(lead), lead):
+        raise HTTPException(status_code=403, detail="Look up a PAN from the Client Information page of your own lead.")
+    if not _count_pan_lookup(current_user["id"]):
+        raise HTTPException(status_code=429, detail=f"Too many PAN lookups: at most {PAN_LOOKUP_LIMIT} an hour. Try again later.")
+    _pan_log.info("PAN details lookup by %s for lead %s (PAN ending %s)", current_user["id"], leadId, pan[-4:])
+    found = []
+    for rank, (collection, _label) in enumerate(PAN_SOURCES):
+        for doc in store.find_by_key(collection, "pan", pan):
+            if pan not in _pans_of(doc) or not _counts_as_on_file(collection, doc):
+                continue
+            merged = {**doc, **(doc.get("clientInfo") if isinstance(doc.get("clientInfo"), dict) else {}),
+                      **(doc.get("fullClientInfo") if isinstance(doc.get("fullClientInfo"), dict) else {})}
+            if not merged.get("clientName"):
+                merged["clientName"] = merged.get("contactPerson") or ""
+            details = {k: str(merged[k]).strip() for k in PAN_DETAIL_FIELDS
+                       if isinstance(merged.get(k), (str, int, float)) and str(merged[k]).strip()}
+            if details:
+                found.append((_when(doc), -rank, details))
+    if not found:
+        return {"found": False}
+    # Newest record wins; fields it lacks come from older ones
+    found.sort(key=lambda f: (f[0], f[1]), reverse=True)
+    details = {}
+    for _when_, _rank, d in reversed(found):
+        details.update(d)
+    return {"found": True, "details": details}

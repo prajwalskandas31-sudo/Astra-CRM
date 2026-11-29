@@ -6,6 +6,7 @@ import {
   loadStatement, adjustEntry, addManualEntry, editManualEntry, deleteManualEntry, downloadStatementPdf
 } from '../services/accountsService';
 import { BookOpen, RefreshCw, FileSpreadsheet, FileText, Loader2, Plus, Pencil, Trash2, X, Save, RotateCcw } from 'lucide-react';
+import { useCanDownload } from '../lib/downloadAccess';
 
 // Running Account Statement Block (backend/running_account.py): Credits, Debits and a running Net Balance
 // that opens at ₹0 every month.
@@ -123,6 +124,7 @@ const exportExcel = (data) => {
 };
 
 export const RunningAccountBlock = () => {
+  const canDownload = useCanDownload();
   const { showToast } = useToast();
   const [month, setMonth] = useState(thisMonth);
   const [tab, setTab] = useState('all');
@@ -212,14 +214,18 @@ export const RunningAccountBlock = () => {
           <button className="btn-secondary" onClick={load} disabled={loading} style={{ display: 'flex', alignItems: 'center', gap: '6px', height: '36px' }}>
             <RefreshCw size={14} /> {loading ? 'Refreshing...' : 'Refresh'}
           </button>
-          <button className="btn-secondary" disabled={!data} onClick={() => exportExcel(data)} title="Complete Statement plus one sheet per sub-block"
-            style={{ display: 'flex', alignItems: 'center', gap: '6px', height: '36px' }}>
-            <FileSpreadsheet size={14} /> Excel
-          </button>
-          <button className="btn-secondary" disabled={!data} onClick={pdf} title={`PDF of: ${tabTitle}`}
-            style={{ display: 'flex', alignItems: 'center', gap: '6px', height: '36px' }}>
-            <FileText size={14} /> PDF
-          </button>
+          {canDownload && (
+            <button className="btn-secondary" disabled={!data} onClick={() => exportExcel(data)} title="Complete Statement plus one sheet per sub-block"
+              style={{ display: 'flex', alignItems: 'center', gap: '6px', height: '36px' }}>
+              <FileSpreadsheet size={14} /> Excel
+            </button>
+          )}
+          {canDownload && (
+            <button className="btn-secondary" disabled={!data} onClick={pdf} title={`PDF of: ${tabTitle}`}
+              style={{ display: 'flex', alignItems: 'center', gap: '6px', height: '36px' }}>
+              <FileText size={14} /> PDF
+            </button>
+          )}
         </div>
       </div>
 

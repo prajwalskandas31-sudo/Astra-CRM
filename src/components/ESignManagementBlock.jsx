@@ -40,8 +40,10 @@ import {
   CalendarClock
 } from 'lucide-react';
 import { confirmAsync } from './ConfirmDialog';
+import { useCanDownload } from '../lib/downloadAccess';
 
 export const ESignManagementBlock = () => {
+  const canDownload = useCanDownload();
   const {
     currentUser,
     sales = [],
@@ -708,14 +710,16 @@ export const ESignManagementBlock = () => {
                         >
                           <Eye size={13} /> Leegality Status
                         </button>
-                        <button
-                          onClick={() => handleDownloadPdf(rec)}
-                          className="btn-secondary"
-                          style={{ padding: '4px 8px', fontSize: '0.74rem' }}
-                          title="Download Certified PDF"
-                        >
-                          <Download size={13} />
-                        </button>
+                        {canDownload && (
+                          <button
+                            onClick={() => handleDownloadPdf(rec)}
+                            className="btn-secondary"
+                            style={{ padding: '4px 8px', fontSize: '0.74rem' }}
+                            title="Download Certified PDF"
+                          >
+                            <Download size={13} />
+                          </button>
+                        )}
                         {rec.verifiedByLeegality && (
                           <button
                             onClick={() => handleSendWelcomeKit(rec)}

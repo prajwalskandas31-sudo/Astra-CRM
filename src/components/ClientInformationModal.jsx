@@ -8,7 +8,7 @@ import { isBackendAuthoritative, verifyPasswordWithServer } from '../services/ba
 import { postClientInfoToTelegram } from '../services/clientInfoTelegramService';
 import { PaymentModesSection, emptyPaymentModes, validatePaymentModes, paymentModesPayload, paymentModesFromSaved, grossFromPaymentModes } from './PaymentModesSection';
 import { EmployeeSharingSection, emptySharing, validateSharing, sharingPayload, SHARING_PERCENT, SHARING_FIXED } from './EmployeeSharingSection';
-import { checkPanExists, normalizePan, PAN_PATTERN, panDuplicateMessage } from '../services/panCheck';
+import { checkPanExists, normalizePan, PAN_PATTERN, panDuplicateMessage, PAN_BLOCKED_MESSAGE, checkTxnExists, normalizeTxn, TXN_DUPLICATE_MESSAGE, fetchPanDetails } from '../services/panCheck';
 import { 
   X, 
   Lock, 
@@ -81,6 +81,10 @@ const formatServiceValue = (v) => (v === '' || v === undefined || v === null || 
 // a Non-Individual (Corporate / Firm) client has no cap of any kind.
 export const limitAppliesTo = (clientCategory) => clientCategory !== 'Non-Individual';
 
+// How a Company Profile bank account is named on the page, in the saved sale and in the Telegram review
+export const accountLabel = (a) => [a?.bankName, a?.accountNumber && `A/c ${a.accountNumber}`, a?.ifscCode && `IFSC ${a.ifscCode}`]
+  .filter(Boolean).join(' · ');
+
 export const ClientInformationModal = ({ 
   isOpen, 
   onClose, 
@@ -99,8 +103,11 @@ export const ClientInformationModal = ({
     leads,
     sales,
     eSignRecords,
-    paidClients
+    paidClients,
+    companyProfile
   } = useCRM();
+  // Company bank accounts (Company Profile): the user picks which one the client's money was credited to
+  const companyAccounts = useMemo(() => (Array.isArray(companyProfile?.bankAccounts) ? companyProfile.bankAccounts : []), [companyProfile]);
   const { showToast } = useToast();
 
   const [formData, setFormData] = useState({
@@ -119,6 +126,7 @@ export const ClientInformationModal = ({
     serviceName: '',
     serviceValue: '',
     serviceTenure: '3 Months',
+    creditedAccountId: '',    // Company Profile bank account the funds were credited to
     transactionNumbers: [''], // Up to 5 (min 1)
     grossSales: '',
     netSales: '0.00',
@@ -134,6 +142,12 @@ export const ClientInformationModal = ({
   const [panError, setPanError] = useState('');
   const [panChecking, setPanChecking] = useState(false);
   const panCheckSeq = useRef(0);
+  // Transaction / UTR numbers already on another client's record (index -> message)
+  const [txnErrors, setTxnErrors] = useState({});
+  const txnCheckSeq = useRef(0);
+  // Old Client: the PAN whose CRM details were last filled in (so a saved form is not overwritten on open)
+  const autofilledPan = useRef('');
+  const [panLookup, setPanLookup] = useState('');
   
   // Admin Gross Limit Override Modal State
   const [showOverrideModal, setShowOverrideModal] = useState(false);
@@ -184,6 +198,7 @@ export const ClientInformationModal = ({
         serviceValue: existing.serviceValue !== undefined && existing.serviceValue !== ''
           ? String(existing.serviceValue) : serviceValueOf(services, existing.serviceName || initialServices),
         serviceTenure: normalizeTenure(existing.serviceTenure) || '3 Months',
+        creditedAccountId: existing.creditedAccountId || '',
         transactionNumbers: existingTxnNumbers,
         grossSales: gross,
         netSales: calcNet,
@@ -211,6 +226,9 @@ export const ClientInformationModal = ({
       setFieldErrors({});
       setPhone2Error('');
       setPanError('');
+      setTxnErrors({});
+      setPanLookup('');
+      autofilledPan.current = normalizePan(existing.panNumber || '');
       setIsLimitOverridden(false);
     }
   }, [lead, services, financialSettings]);
@@ -251,6 +269,62 @@ export const ClientInformationModal = ({
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [formData.panNumber, formData.clientType, isOpen, lead?.id]);
+
+  // Old Client: a PAN already in the CRM fills in Client Identity & Category and Contact Information
+  useEffect(() => {
+    if (!isOpen || formData.clientType !== OLD_CLIENT) return undefined;
+    const pan = normalizePan(formData.panNumber);
+    if (!PAN_PATTERN.test(pan) || pan === autofilledPan.current) return undefined;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setPanLookup('Looking up this PAN in the CRM…');
+      try {
+        const res = await fetchPanDetails(pan, lead?.id, { leads, sales, eSignRecords, paidClients });
+        if (cancelled) return;
+        autofilledPan.current = pan;
+        if (res.found && res.details) {
+          const { phone1: _ignored, ...details } = res.details;
+          setFormData(prev => ({ ...prev, ...Object.fromEntries(Object.entries(details).filter(([, v]) => v)) }));
+          setPanLookup('Client Identity & Contact details filled in from the CRM. Check them before sending.');
+        } else {
+          setPanLookup('No client with this PAN is in the CRM yet. Fill in the details, or choose New Client.');
+        }
+      } catch (err) {
+        if (!cancelled) setPanLookup(`Could not look up this PAN: ${err.message}`);
+      }
+    }, 400);
+    return () => { cancelled = true; clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formData.panNumber, formData.clientType, isOpen, lead?.id]);
+
+  // Transaction / UTR numbers: none may already be on any client's record (New or Old), or repeat on this page
+  const runTxnChecks = async (numbers) => {
+    const seq = ++txnCheckSeq.current;
+    const errors = {};
+    const seen = new Map();
+    await Promise.all(numbers.map(async (raw, idx) => {
+      const txn = normalizeTxn(raw);
+      if (!txn) return;
+      if (seen.has(txn)) { errors[idx] = 'This transaction number is already entered above.'; return; }
+      seen.set(txn, idx);
+      try {
+        const res = await checkTxnExists(txn, lead?.id, { leads, sales, eSignRecords, paidClients });
+        if (res.exists) errors[idx] = TXN_DUPLICATE_MESSAGE;
+      } catch {
+        // Server unreachable: do not block the form on a check that could not run
+      }
+    }));
+    if (seq === txnCheckSeq.current) setTxnErrors(errors);
+    return errors;
+  };
+
+  const txnKey = formData.transactionNumbers.map(normalizeTxn).join('|');
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const timer = setTimeout(() => { runTxnChecks(formData.transactionNumbers); }, 400);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [txnKey, isOpen, lead?.id]);
   // Old Client: every service this client has had (Paid block + earlier sales), matched by lead, phone or PAN
   const subscriptionHistory = useMemo(() => buildSubscriptionHistory({
     lead: isOpen ? lead : null,
@@ -276,6 +350,9 @@ export const ClientInformationModal = ({
     const gstVal = grossNum > 0 ? (grossNum - parseFloat(net)).toFixed(2) : '0.00';
     return { net, gst: gstVal };
   };
+
+  // New Client with a PAN already on file: everything except the PAN and Client Type is locked
+  const panBlocked = formData.clientType !== OLD_CLIENT && !!panError;
 
   if (!isOpen) return null;
 
@@ -451,6 +528,12 @@ export const ClientInformationModal = ({
 
     const errors = {};
 
+    // A New Client whose PAN is already on file cannot be sent at all
+    if (panBlocked) {
+      showToast(PAN_BLOCKED_MESSAGE, 'error');
+      return;
+    }
+
     // 1. Mandatory Core Fields (per PDF Matrix)
     if (!formData.panNumber?.trim()) {
       errors.panNumber = 'Fill details';
@@ -482,6 +565,18 @@ export const ClientInformationModal = ({
     if (validTxns.length === 0) {
       errors.transactionNumbers = 'Fill details';
       errors.txn_0 = 'Fill details';
+    } else {
+      // Checking Rule: a transaction number already on any client's record blocks the submission
+      const dupes = await runTxnChecks(formData.transactionNumbers);
+      if (Object.keys(dupes).length) {
+        Object.keys(dupes).forEach(i => { errors[`txn_${i}`] = dupes[i]; });
+        showToast(TXN_DUPLICATE_MESSAGE, 'error');
+      }
+    }
+
+    // 3b. The company account the funds were credited to (when the Company Profile lists any)
+    if (companyAccounts.length && !companyAccounts.some(a => a.id === formData.creditedAccountId)) {
+      errors.creditedAccountId = 'Fill details';
     }
 
     // 4. Checking Rule: Phone 2 Duplicate Block
@@ -537,8 +632,10 @@ export const ClientInformationModal = ({
     }
 
     // All Validated -> Submit for Review
+    const creditedAccount = companyAccounts.find(a => a.id === formData.creditedAccountId);
     const finalData = {
       ...formData,
+      creditedAccount: creditedAccount ? accountLabel(creditedAccount) : '',
       transactionNumbers: validTxns,
       employeeSharing: sharingPayload(employeeSharing, formData.netSales),
       paymentModes: paymentModesPayload(paymentModes),
@@ -820,12 +917,23 @@ export const ClientInformationModal = ({
                     }}
                   />
                   {panError && (
-                    <span style={{ fontSize: '0.72rem', color: '#ef4444', marginTop: '3px', display: 'block' }}>
-                      ⚠️ {panError}
+                    <span role="alert" style={{ fontSize: '0.74rem', color: '#ef4444', marginTop: '3px', display: 'block', fontWeight: panBlocked ? 700 : 400 }}>
+                      ⚠️ {panBlocked ? PAN_BLOCKED_MESSAGE : panError}
+                    </span>
+                  )}
+                  {panBlocked && (
+                    <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '2px', display: 'block' }}>
+                      {panError} Every other field on this page is locked.
+                    </span>
+                  )}
+                  {formData.clientType === OLD_CLIENT && panLookup && (
+                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '3px', display: 'block' }}>
+                      {panLookup}
                     </span>
                   )}
                 </div>
 
+                <fieldset disabled={panBlocked} style={{ display: 'contents', border: 0, margin: 0, padding: 0, minWidth: 0 }}>
                 {/* 2. Client Category (Individual / Non-Individual) */}
                 <div className="form-group" style={{ margin: 0 }}>
                   <label style={{ fontSize: '0.78rem', fontWeight: 600, marginBottom: '5px' }}>
@@ -978,9 +1086,12 @@ export const ClientInformationModal = ({
                     </div>
                   </>
                 )}
+                </fieldset>
               </div>
             </div>
 
+            {/* Sections 2 to 4 are locked while a New Client's PAN is already on file */}
+            <fieldset disabled={panBlocked} style={{ display: 'contents', border: 0, margin: 0, padding: 0, minWidth: 0 }}>
             {/* ─── SECTION 2: Contact Details & Lead Matching ─── */}
             <div style={{
               background: 'var(--bg-input)',
@@ -1319,6 +1430,30 @@ export const ClientInformationModal = ({
                 </div>
               </div>
 
+              {/* Company account the funds were credited to (bank accounts from the Company Profile) */}
+              <div className="form-group" style={{ margin: '14px 0 0', borderTop: '1px solid var(--border-subtle)', paddingTop: '10px' }}>
+                <label htmlFor="credited-account" style={{ fontSize: '0.78rem', fontWeight: 600, marginBottom: '5px', display: 'flex', justifyContent: 'space-between' }}>
+                  <span>Funds Credited To (Company Account) {companyAccounts.length > 0 && <span style={{ color: '#ef4444' }}>*</span>}</span>
+                  {fieldErrors.creditedAccountId && <span style={{ color: '#ef4444', fontSize: '0.72rem' }}>Fill details</span>}
+                </label>
+                {companyAccounts.length ? (
+                  <select
+                    id="credited-account"
+                    value={formData.creditedAccountId}
+                    onChange={(e) => handleChange('creditedAccountId', e.target.value)}
+                    className={fieldErrors.creditedAccountId ? 'client-form-input-error' : ''}
+                    style={{ width: '100%', padding: '8px 12px', fontSize: '0.84rem', borderColor: fieldErrors.creditedAccountId ? '#ef4444' : undefined }}
+                  >
+                    <option value="">-- Select the company account the payment was credited to --</option>
+                    {companyAccounts.map(a => <option key={a.id} value={a.id}>{accountLabel(a)}</option>)}
+                  </select>
+                ) : (
+                  <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                    No company bank account is set up yet. A Super Admin adds them in Settings → Company Profile.
+                  </div>
+                )}
+              </div>
+
               {/* Transaction Numbers List (Up to 5, at least 1 compulsory) */}
               <div style={{ marginTop: '14px', borderTop: '1px solid var(--border-subtle)', paddingTop: '10px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
@@ -1348,18 +1483,20 @@ export const ClientInformationModal = ({
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '8px' }}>
                   {formData.transactionNumbers.map((txn, idx) => (
-                    <div key={idx} style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                    <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
                       <input
                         type="text"
                         value={txn}
                         onChange={(e) => handleTxnChange(idx, e.target.value)}
                         placeholder={`Transaction ID ${idx + 1}${idx === 0 ? ' (Compulsory) *' : ''}`}
-                        className={fieldErrors[`txn_${idx}`] ? 'client-form-input-error' : ''}
+                        aria-invalid={!!(fieldErrors[`txn_${idx}`] || txnErrors[idx])}
+                        className={fieldErrors[`txn_${idx}`] || txnErrors[idx] ? 'client-form-input-error' : ''}
                         style={{
                           flex: 1,
                           padding: '7px 10px',
                           fontSize: '0.82rem',
-                          borderColor: fieldErrors[`txn_${idx}`] ? '#ef4444' : undefined
+                          borderColor: fieldErrors[`txn_${idx}`] || txnErrors[idx] ? '#ef4444' : undefined
                         }}
                       />
                       {idx > 0 && (
@@ -1379,6 +1516,10 @@ export const ClientInformationModal = ({
                           <Trash2 size={13} />
                         </button>
                       )}
+                    </div>
+                    {txnErrors[idx] && (
+                      <span role="alert" style={{ fontSize: '0.72rem', color: '#ef4444' }}>⚠️ {txnErrors[idx]}</span>
+                    )}
                     </div>
                   ))}
                 </div>
@@ -1524,6 +1665,7 @@ export const ClientInformationModal = ({
                 </div>
               )}
             </div>
+            </fieldset>
           </div>
 
           {/* Footer Controls */}
@@ -1564,7 +1706,11 @@ export const ClientInformationModal = ({
               <button 
                 type="submit" 
                 className="btn-primary" 
-                style={{ 
+                disabled={panBlocked}
+                title={panBlocked ? PAN_BLOCKED_MESSAGE : undefined}
+                style={{
+                  opacity: panBlocked ? 0.5 : 1,
+                  cursor: panBlocked ? 'not-allowed' : 'pointer',
                   padding: '8px 22px', 
                   fontSize: '0.86rem', 
                   fontWeight: 600, 

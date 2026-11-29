@@ -5,6 +5,7 @@ import { useCRM } from '../context/CRMContext';
 import { useToast } from './ToastNotification';
 import { NotebookPen, Plus, Trash2, Download, Search } from 'lucide-react';
 import { confirmAsync } from './ConfirmDialog';
+import { useCanDownload } from '../lib/downloadAccess';
 
 /*
  * Records for Research Recommendations: the register kept in the "Records for Research Recommendations"
@@ -80,6 +81,7 @@ const bySrNoThenDate = (a, b) => {
 };
 
 export const ResearchRecommendationsBlock = () => {
+  const canDownload = useCanDownload();
   const {
     researchRecommendations = [], addResearchRecommendation, updateResearchRecommendation, deleteResearchRecommendation,
     companyProfile = {}, currentUser
@@ -237,10 +239,12 @@ export const ResearchRecommendationsBlock = () => {
             {years.map(y => <option key={y} value={y}>FY {y}</option>)}
             <option value="all">All years</option>
           </select>
-          <button type="button" className="btn-secondary" onClick={exportExcel} disabled={rows.length === 0}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-            <Download size={14} /> Export to Excel
-          </button>
+          {canDownload && (
+            <button type="button" className="btn-secondary" onClick={exportExcel} disabled={rows.length === 0}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              <Download size={14} /> Export to Excel
+            </button>
+          )}
         </div>
       </div>
 

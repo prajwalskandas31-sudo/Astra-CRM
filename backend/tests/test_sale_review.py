@@ -89,7 +89,7 @@ def test_posts_full_details_with_buttons_once_bound(crm, bot):
     sr.flush_outbox()
     msg = [c for c in bot if c[0] == "sendMessage" and c[1].get("reply_markup")][-1][1]
     assert msg["chat_id"] == GROUP and msg["parse_mode"] == "HTML"
-    for text in ("ABCDE1234F", "Mr. Ravi &lt;Kumar&gt;", "ravi@example.com", "9876543210", "Karnataka",
+    for text in ("NEW CLIENT", "Funds Credited To", "ABCDE1234F", "Mr. Ravi &lt;Kumar&gt;", "ravi@example.com", "9876543210", "Karnataka",
                  "Index Options", "3 Months", "UTR123", "₹1,18,000.00", "₹1,00,000.00", "proof.png"):
         assert text in msg["text"], text
     assert "?ekyc=SL-tg2" not in msg["text"]  # no CRM_PUBLIC_URL in tests: no link
@@ -109,6 +109,10 @@ def test_approve_moves_sale_to_the_queue(crm, bot):
     assert stored["telegramReview"]["decision"] == "Approved" and "meena_ops" in stored["telegramReview"]["by"]
     notes = [n for n in crm.store.all("notifications") if (n.get("actionPayload") or {}).get("saleId") == "SL-tg3"]
     assert {n.get("targetRole") or n.get("targetUserId") for n in notes} == {"Super Admin", EXEC_ID}
+    # The submitter is told the approval arrived; no notification carries an e-KYC / E-Sign action
+    mine = [n for n in notes if n.get("targetUserId") == EXEC_ID][0]
+    assert mine["title"].startswith("Approval Received") and "Approval received" in mine["message"]
+    assert all(n.get("actionType") is None for n in notes)
     edited = [c for c in bot if c[0] == "editMessageText"][-1][1]
     assert "APPROVED" in edited["text"] and "reply_markup" not in edited
 

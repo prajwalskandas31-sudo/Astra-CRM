@@ -3,6 +3,7 @@ import { useCRM } from '../context/CRMContext';
 import { API_BASE_URL, isBackendEnabled, readErrorDetail } from '../services/backendConfig';
 import { Wallet, RefreshCw, ChevronDown, ChevronRight, Search, X, Settings2, FileSpreadsheet, Files } from 'lucide-react';
 import { SETTING_FIELDS, ENTRY_AMOUNTS, calculate, exportConsolidated, exportIndividual } from './salaryPayroll';
+import { useCanDownload } from '../lib/downloadAccess';
 
 // Must match PAY_TYPES in backend/salary.py
 const PAY_TYPES = ['Commission', 'Salary', 'Salary plus Incentives'];
@@ -113,6 +114,7 @@ const Breakdown = ({ r, settings }) => {
  * are saved on the server as they are typed. The Final Total Salary follows payroll() in backend/salary.py.
  */
 export const SalaryBlock = () => {
+  const canDownload = useCanDownload();
   const { authToken } = useCRM();
   const [payType, setPayType] = useState(PAY_TYPES[0]);
   const [month, setMonth] = useState(thisMonth);
@@ -145,7 +147,7 @@ export const SalaryBlock = () => {
       setSettingsSaved(Boolean(body.settings?.saved));
       setEntries(Object.fromEntries((body.rows || []).map(r => [r.userId, {
         ...Object.fromEntries(ENTRY_AMOUNTS.map(f => [f.key, asText(r.entry?.[f.key])])),
-        insurance: Boolean(r.entry?.insurance), pf: Boolean(r.entry?.pf)
+        insurance: Boolean(r.entry?.insurance), pf: Boolean(r.entry?.pf), nonEkyc: Boolean(r.entry?.nonEkyc)
       }])));
       setError('');
     } catch (err) {
@@ -191,8 +193,29 @@ export const SalaryBlock = () => {
     setEntries(prev => ({ ...prev, [userId]: next }));
     scheduleSave(`entry:${userId}`, 'entry', {
       userId, ...Object.fromEntries(ENTRY_AMOUNTS.map(f => [f.key, Number(next[f.key]) || 0])),
-      insurance: Boolean(next.insurance), pf: Boolean(next.pf)
+      insurance: Boolean(next.insurance), pf: Boolean(next.pf), nonEkyc: Boolean(next.nonEkyc)
     });
+  };
+
+  // Non-eKYC column: counting these sales changes Net Sales and Total Salary on the server, so save now and reload
+  const setNonEkyc = async (userId, on) => {
+    const next = { ...entries[userId], nonEkyc: on };
+    setEntries(prev => ({ ...prev, [userId]: next }));
+    clearTimeout(timers.current[`entry:${userId}`]);
+    setSaveState('Saving...');
+    try {
+      const res = await fetch(`${API_BASE_URL}/salary-block/entry?${new URLSearchParams({ month })}`, {
+        method: 'PUT', headers, body: JSON.stringify({
+          userId, ...Object.fromEntries(ENTRY_AMOUNTS.map(f => [f.key, Number(next[f.key]) || 0])),
+          insurance: Boolean(next.insurance), pf: Boolean(next.pf), nonEkyc: on
+        })
+      });
+      if (!res.ok) throw new Error(await readErrorDetail(res, `Server returned ${res.status}`));
+      setSaveState('All changes saved');
+      await load();
+    } catch (err) {
+      setSaveState(`Not saved: ${err.message || 'server error'}`);
+    }
   };
 
   const toggle = (id) => setOpen(prev => { const next = new Set(prev); next.has(id) ? next.delete(id) : next.add(id); return next; });
@@ -217,9 +240,9 @@ export const SalaryBlock = () => {
   const isCommission = payType === 'Commission';
   const isPlus = payType === 'Salary plus Incentives';
   const typeColumns = isCommission ? 1 : isPlus ? 6 : 4;
-  // Chevron, Employee, Branch, Net Sales, Total Salary, Incentive, Attendance, Expenses, Deduction, Advance,
-  // Prof. Tax, Insurance, PF, Final + the Pay Type's own columns
-  const columns = 14 + typeColumns;
+  // Chevron, Employee, Branch, Non-eKYC, Net Sales, Total Salary, Incentive, Attendance, Expenses, Deduction,
+  // Advance, Prof. Tax, Insurance, PF, Final + the Pay Type's own columns
+  const columns = 15 + typeColumns;
 
   const groups = [...new Set(SETTING_FIELDS.map(f => f.group))];
 
@@ -326,12 +349,16 @@ export const SalaryBlock = () => {
               </button>
             )}
           </div>
-          <button className="btn-secondary" disabled={!computed.length} onClick={() => exportConsolidated(payType, month, computed, settings)} style={{ display: 'flex', alignItems: 'center', gap: '6px', height: '36px', whiteSpace: 'nowrap', flex: '0 0 auto' }} title="One sheet with every employee of this pay type">
-            <FileSpreadsheet size={14} /> Export all
-          </button>
-          <button className="btn-secondary" disabled={!computed.length} onClick={() => exportIndividual(payType, month, computed, settings)} style={{ display: 'flex', alignItems: 'center', gap: '6px', height: '36px', whiteSpace: 'nowrap', flex: '0 0 auto' }} title="One workbook with a sheet per employee">
-            <Files size={14} /> Export per employee
-          </button>
+          {canDownload && (
+            <button className="btn-secondary" disabled={!computed.length} onClick={() => exportConsolidated(payType, month, computed, settings)} style={{ display: 'flex', alignItems: 'center', gap: '6px', height: '36px', whiteSpace: 'nowrap', flex: '0 0 auto' }} title="One sheet with every employee of this pay type">
+              <FileSpreadsheet size={14} /> Export all
+            </button>
+          )}
+          {canDownload && (
+            <button className="btn-secondary" disabled={!computed.length} onClick={() => exportIndividual(payType, month, computed, settings)} style={{ display: 'flex', alignItems: 'center', gap: '6px', height: '36px', whiteSpace: 'nowrap', flex: '0 0 auto' }} title="One workbook with a sheet per employee">
+              <Files size={14} /> Export per employee
+            </button>
+          )}
         </div>
 
         {saveState && (
@@ -355,6 +382,7 @@ export const SalaryBlock = () => {
                   <th style={{ width: '28px' }} aria-label="Details" />
                   <th style={{ minWidth: '180px' }}>Employee</th>
                   <th style={{ minWidth: '110px' }}>Branch</th>
+                  <th style={{ minWidth: '120px' }} title="On: sales registered in Sale Approvals without completed e-KYC count in Net Sales">Non-eKYC</th>
                   <th style={num}>Net Sales</th>
                   {isCommission && <th style={num}>Commission %</th>}
                   {!isCommission && <th style={num}>Target</th>}
@@ -410,6 +438,13 @@ export const SalaryBlock = () => {
                           </div>
                         </td>
                         <td style={{ fontSize: '0.8rem', whiteSpace: 'nowrap' }}>{r.branch || '—'}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          <OnOff on={Boolean(r.entry.nonEkyc)} label={`Non-eKYC sales for ${r.name}`} onChange={() => setNonEkyc(r.userId, !r.entry.nonEkyc)} />
+                          <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '2px' }}
+                            title="Net Sales of this employee's sales registered without completed e-KYC this month">
+                            {r.nonEkyc?.sales ? `${money(r.nonEkyc.netSales)} · ${r.nonEkyc.sales} sale${r.nonEkyc.sales === 1 ? '' : 's'}` : 'None'}
+                          </div>
+                        </td>
                         <td style={{ ...num, fontWeight: 600 }}>{money(r.netSales)}</td>
                         {isCommission && <td style={num}>{pct(r.commissionPercent)}</td>}
                         {!isCommission && <td style={num}>{money(r.targetValue)}</td>}
@@ -472,7 +507,7 @@ export const SalaryBlock = () => {
               <tfoot>
                 <tr>
                   <td />
-                  <td colSpan={2} style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>Total ({shown.length} employee{shown.length === 1 ? '' : 's'})</td>
+                  <td colSpan={3} style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>Total ({shown.length} employee{shown.length === 1 ? '' : 's'})</td>
                   <td style={{ ...num, fontWeight: 700 }}>{money(totals.net)}</td>
                   <td colSpan={typeColumns} />
                   <td style={{ ...num, fontWeight: 700 }}>{money(totals.pay)}</td>
