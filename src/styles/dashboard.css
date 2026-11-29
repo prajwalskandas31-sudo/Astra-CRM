@@ -140,7 +140,7 @@
 .dash-stage-main span { font-size: 0.74rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dash-stage-pct { font-size: 0.74rem; color: var(--text-muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
 
-/* Workspace (shortcut bar / pipeline / history) under the overview */
+/* My Workspace (Leads block): header, tabs, shortcut dropdown */
 .dash-workspace-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .dash-workspace-head h3 { margin: 0; font-size: 1.02rem; font-weight: 650; color: var(--text-primary); }
 .dash-pills { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -160,6 +160,42 @@
 }
 .dash-tabs button:hover { color: var(--text-primary); }
 .dash-tabs button.is-active { color: var(--accent); border-bottom-color: var(--accent); }
+
+/* Disposition Shortcuts dropdown on top of the assigned leads */
+.ws-shortcuts {
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; padding: 14px 18px;
+}
+.ws-shortcuts-field { display: flex; flex-direction: column; gap: 6px; flex: 1 1 300px; max-width: 440px; min-width: 0; }
+.ws-shortcuts-label {
+  display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 0.72rem; font-weight: 700;
+  letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted);
+}
+.ws-shortcuts-row { display: flex; align-items: center; gap: 6px; }
+.ws-shortcuts-select {
+  flex: 1; min-width: 0; padding: 9px 12px; font-size: 0.88rem; font-weight: 600; border-radius: var(--radius-md);
+  background-color: var(--bg-input); border: 1px solid var(--border-color); color: var(--text-primary);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.ws-shortcuts-select:hover { border-color: var(--accent) !important; }
+.ws-shortcuts-select:focus { outline: none; border-color: var(--accent) !important; box-shadow: 0 0 0 3px var(--accent-soft, rgba(99, 102, 241, 0.18)); }
+/* index.css styles every select with !important, so the filtered look needs it too */
+.ws-shortcuts-select.is-filtered {
+  border-color: var(--accent) !important; color: var(--text-primary) !important;
+  background-color: var(--accent-soft, var(--bg-input)) !important; box-shadow: inset 3px 0 0 var(--accent);
+}
+.ws-clear-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex-shrink: 0;
+  border-radius: var(--radius-md); border: 1px solid var(--border-color); background: var(--bg-input); color: var(--text-secondary); cursor: pointer;
+}
+.ws-clear-btn:hover { color: var(--text-primary); border-color: var(--accent); }
+.ws-shortcuts-hint { font-size: 0.76rem; color: var(--text-muted); font-style: italic; }
+.ws-shortcuts-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.ws-shortcuts-actions button { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; padding: 8px 14px; }
+@media (max-width: 640px) {
+  .ws-shortcuts-field { max-width: none; }
+  .ws-shortcuts-actions { width: 100%; }
+  .ws-shortcuts-actions button { flex: 1; justify-content: center; }
+}
 
 @media (max-width: 1180px) {
   /* One column: overview cards, then Leads by Stage, then Quick Access */
