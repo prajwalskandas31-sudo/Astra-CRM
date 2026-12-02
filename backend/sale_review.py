@@ -54,6 +54,9 @@ POLL_SECONDS = 5                 # long-poll window; also how often the outbox i
 MAX_SEND_ATTEMPTS = 30
 IST = timezone(timedelta(hours=5, minutes=30))
 APPROVE, REJECT = "sra", "srr"
+OLD_APPROVE, OLD_REJECT = "oca", "ocr"   # Old Client submissions (old_client_review.py)
+OLD_FILES = "oldClientFilesOutbox"       # Old Client transaction proofs waiting for their sale to sync
+OLD_FILES_WAIT_SECONDS = 15 * 60
 
 log = logging.getLogger("sale_review")
 router = APIRouter(prefix="/api/sale-review", tags=["sale-review"])
@@ -138,7 +141,7 @@ def render(sale: dict, decision: Optional[str] = None) -> str:
     txns = [t for t in (i.get("transactionNumbers") or []) if t]
     files = _attachments(sale)
     lines = [
-        f"🆕 <b>{client_info_telegram.NEW_CLIENT_LABEL}</b>",
+        client_info_telegram.NEW_CLIENT_HEADER,
         "<b>📝 Client Information – Review Request</b>",
         f"Sale ID: <code>{_e(sale.get('id'))}</code>",
         f"Submitted by: <b>{_e(sale.get('employeeName') or i.get('agentName'))}</b> on {_e(sale.get('date'))}",
@@ -241,6 +244,27 @@ def post_sale(sale_id: str) -> bool:
         return False  # wait for SALE_REVIEW_CHAT_ID
     msg = _telegram("sendMessage", chat_id=target["id"], text=render(sale), parse_mode="HTML",
                     reply_markup=_buttons(sale_id), disable_web_page_preview=True)
+    _send_files(sale, msg["message_id"], target)
+    return True
+
+
+def old_client_buttons(key: str) -> dict:
+    return {"inline_keyboard": [[
+        {"text": "✅ Approve", "callback_data": f"{OLD_APPROVE}:{key}"},
+        {"text": "❌ Reject", "callback_data": f"{OLD_REJECT}:{key}"},
+    ]]}
+
+
+def queue_old_client_files(sale_id: str, message_id, user_id: str = "") -> None:
+    """Send an Old Client sale's transaction proofs under its review message once the sale has synced."""
+    if not message_id:
+        return
+    with store.update_value(OLD_FILES, []) as box:
+        box[0] = [x for x in (box[0] or []) if x.get("saleId") != sale_id] + [
+            {"saleId": sale_id, "messageId": message_id, "userId": user_id, "since": time.time()}]
+
+
+def _send_files(sale: dict, message_id, target: dict) -> None:
     for n, f in enumerate(_attachments(sale), 1):
         content = _decode(f.get("dataUrl") or "")
         if not content:
@@ -248,10 +272,28 @@ def post_sale(sale_id: str) -> bool:
         try:
             _telegram("sendDocument", files={"document": (f.get("name") or f"attachment-{n}", content, f.get("type") or "application/octet-stream")},
                       chat_id=target["id"], caption=f"{f.get('label') or 'Transaction proof'} – {sale.get('clientName') or ''}"[:1024],
-                      reply_parameters={"message_id": msg["message_id"], "allow_sending_without_reply": True})
+                      reply_parameters={"message_id": message_id, "allow_sending_without_reply": True})
         except Exception as err:
-            log.warning("Attachment %s of %s not sent: %s", n, sale_id, type(err).__name__)
-    return True
+            log.warning("Attachment %s of %s not sent: %s", n, sale.get("id"), type(err).__name__)
+
+
+def flush_old_client_files() -> None:
+    pending = store.get_value(OLD_FILES) or []
+    target = chat()
+    if not pending or not target:
+        return
+    done = set()
+    for item in pending:
+        sale = store.get("sales", item.get("saleId") or "")
+        if sale:
+            if sale.get("submittedByUserId") == item.get("userId"):  # only the submitter's own sale
+                _send_files(sale, item.get("messageId"), target)
+        elif time.time() - float(item.get("since") or 0) < OLD_FILES_WAIT_SECONDS:
+            continue  # not synced yet
+        done.add(item.get("saleId"))
+    if done:
+        with store.update_value(OLD_FILES, []) as box:
+            box[0] = [x for x in (box[0] or []) if x.get("saleId") not in done]
 
 
 def flush_outbox() -> None:
@@ -356,6 +398,9 @@ def handle_callback(query: dict) -> None:
         _telegram("answerCallbackQuery", **answer, text="This button is not active here.")
         return
     action, sale_id = data.split(":", 1)
+    if action in (OLD_APPROVE, OLD_REJECT):
+        handle_old_client(query, action == OLD_APPROVE, sale_id, target)
+        return
     if action not in (APPROVE, REJECT):
         return
     by = _who(query.get("from") or {})
@@ -378,6 +423,29 @@ def handle_callback(query: dict) -> None:
                   disable_web_page_preview=True)
     except Exception:
         pass  # e.g. "message is not modified"; the decision itself is saved
+
+
+def handle_old_client(query: dict, approve: bool, key: str, target: dict) -> None:
+    """Approve / Reject under an Old Client message: approval emails only the invoice (no e-Sign)."""
+    try:
+        from backend import old_client_review
+    except ImportError:
+        import old_client_review
+    message = query.get("message") or {}
+    record, footer, toast, done = old_client_review.telegram_decision(key, approve, _who(query.get("from") or {}))
+    try:
+        _telegram("answerCallbackQuery", callback_query_id=query["id"], text=toast, show_alert=not done)
+    except Exception:
+        pass  # the decision is saved either way
+    if not done:
+        return  # buttons stay, so the reviewer can try again
+    try:
+        _telegram("editMessageText", chat_id=target["id"], message_id=message["message_id"], parse_mode="HTML",
+                  text=old_client_review.button_message(record, footer) if record else
+                  (html.escape(message.get("text") or "") + "\n\n" + footer)[:4096],
+                  disable_web_page_preview=True)
+    except Exception:
+        pass  # e.g. "message is not modified"
 
 
 def handle_message(msg: dict) -> None:
@@ -431,6 +499,7 @@ def _poll() -> None:
     while not _stop.is_set():
         try:
             flush_outbox()
+            flush_old_client_files()
             res = httpx.post(f"{TELEGRAM_API}/bot{token()}/getUpdates", timeout=POLL_SECONDS + 15,
                              json={"offset": store.get_value(OFFSET), "timeout": POLL_SECONDS,
                                    "allowed_updates": ["message", "callback_query"]})

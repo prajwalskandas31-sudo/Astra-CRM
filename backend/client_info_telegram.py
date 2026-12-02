@@ -40,8 +40,10 @@ CHAT_ID_VALUE = "clientInfoTelegramChatId"  # found once from getUpdates, then k
 IST = timezone(timedelta(hours=5, minutes=30))
 MAX_MESSAGE_CHARS = 4096
 # Every review message says plainly which kind of client it is
-NEW_CLIENT_LABEL = "NEW CLIENT"
-OLD_CLIENT_LABEL = "OLD CLIENT"
+NEW_CLIENT_LABEL = "NEW"
+OLD_CLIENT_LABEL = "OLD"
+NEW_CLIENT_HEADER = f"🆕 <b>{NEW_CLIENT_LABEL}</b> · New Client"
+OLD_CLIENT_HEADER = f"🔁 <b>{OLD_CLIENT_LABEL}</b> · Old Client"
 
 router = APIRouter(prefix="/api/client-info", tags=["client-info-telegram"])
 # Telegram carries the bot token in the URL, and httpx logs full URLs at INFO
@@ -293,7 +295,7 @@ def fit(text: str) -> str:
 def build_message(alert: ClientInfoAlert, submitted_by: str, link: str, now: Optional[datetime] = None) -> str:
     d = alert.details or {}
     name = client_name(d)
-    lines = [f"🆕 <b>{NEW_CLIENT_LABEL}</b>", "<b>Client Information Page: Sent to Review</b>", "", *detail_lines(alert), "",
+    lines = [NEW_CLIENT_HEADER, "<b>Client Information Page: Sent to Review</b>", "", *detail_lines(alert), "",
              *submission_lines(alert, submitted_by, now)]
     lines += [
         "",

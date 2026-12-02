@@ -13,8 +13,9 @@ const FIELDS = ['panNumber', 'clientCategory', 'clientPrefix', 'clientName', 'fi
 
 /**
  * New Client: the group message ends with the e-KYC link.
- * Old Client (oldClient: true): the group message ends with a review link that anyone can open to
- * Approve (emails the client only the invoice) or Decline. The link is never sent back to this browser.
+ * Old Client (oldClient: true): the review bot posts it, marked OLD, with Approve / Reject buttons
+ * (approval emails the client only the invoice, no e-Sign). Without that bot, the older bot posts a
+ * review link instead, which is never sent back to this browser.
  */
 export const postClientInfoToTelegram = async ({ saleId, leadId, clientInfo, attachments = [], oldClient = false }) => {
   if (!isBackendEnabled()) return { skipped: true };

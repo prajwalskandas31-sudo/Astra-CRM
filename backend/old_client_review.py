@@ -26,12 +26,14 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 try:
     from backend import store, invoice, email_kit
     from backend import client_info_telegram as cit
+    from backend import sale_review
     from backend.auth import get_current_user
 except ImportError:
     import store
     import invoice
     import email_kit
     import client_info_telegram as cit
+    import sale_review
     from auth import get_current_user
 
 
@@ -40,6 +42,7 @@ INVOICE_PDFS = "invoicePdfs"  # server-only: the exact invoice PDF emailed, by r
 IST = timezone(timedelta(hours=5, minutes=30))
 SENDING_TIMEOUT = timedelta(minutes=5)  # a crashed "sending" claim can be retried after this
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,100}$")
+BUTTON_KEY_LEN = 32
 
 # Sale statuses (kept in step with CRMContext.jsx, SaleApprovalWorkflow.jsx and sync.py)
 CLIENT_TYPE = "Old Client"
@@ -114,7 +117,7 @@ def _clean_details(details: dict) -> dict:
 # Submit (signed-in executive)
 # ==========================================
 def build_message(alert: cit.ClientInfoAlert, submitted_by: str, link: str) -> str:
-    lines = [f"🔁 <b>{cit.OLD_CLIENT_LABEL}</b>", "<b>Client Information Page: Sent to Review</b>",
+    lines = [cit.OLD_CLIENT_HEADER, "<b>Client Information Page: Sent to Review</b>",
              "<i>No e-KYC and no Welcome Kit. Approving emails only the invoice to the client.</i>", "",
              *cit.detail_lines(alert), "", *cit.submission_lines(alert, submitted_by), "",
              "✅ <b>Approve / Decline</b>",
@@ -126,9 +129,14 @@ def build_message(alert: cit.ClientInfoAlert, submitted_by: str, link: str) -> s
 
 @router.post("")
 def submit_old_client(alert: cit.ClientInfoAlert, current_user: dict = Depends(get_current_user)):
+    # Preferred: the Client Information review bot (SALE_REVIEW_BOT_TOKEN, @Client_info_page_updates_bot)
+    # posts it to its review group with Approve / Reject buttons, like a New Client. Otherwise the
+    # older Client_info bot posts it with a review link.
+    buttons = sale_review.enabled() and sale_review.chat() is not None
     cfg = cit.settings()
-    if not cfg["token"]:
-        raise HTTPException(status_code=503, detail="TELEGRAM_CLIENT_INFO_BOT_TOKEN is not set in backend/.env")
+    if not buttons and not cfg["token"]:
+        raise HTTPException(status_code=503, detail="The Telegram review bot is not set up on the server "
+                                                    "(SALE_REVIEW_BOT_TOKEN and SALE_REVIEW_CHAT_ID in backend/.env).")
     sale_id = alert.saleId.strip()
     if not sale_id:
         raise HTTPException(status_code=400, detail="saleId is required")
@@ -144,13 +152,27 @@ def submit_old_client(alert: cit.ClientInfoAlert, current_user: dict = Depends(g
                                 attachmentNames=[cit._text(n)[:200] for n in alert.attachmentNames][:10])
 
     token = secrets.token_urlsafe(32)
-    link = review_link(cit._crm_base(cfg), token)
     submitted_by = current_user.get("name") or current_user.get("email") or "Executive"
     record = {
         "id": _hash(token), "saleId": sale_id, "leadId": alert.leadId, "details": details,
         "attachmentNames": alert.attachmentNames, "submittedBy": submitted_by, "submittedById": current_user.get("id"),
         "submittedAt": _now().isoformat(), "status": "pending",
     }
+    if buttons:
+        target = sale_review.chat()
+        try:
+            sent = sale_review._telegram("sendMessage", chat_id=target["id"], text=button_message(record), parse_mode="HTML",
+                                         reply_markup=sale_review.old_client_buttons(button_key(record)),
+                                         disable_web_page_preview=True)
+        except Exception as err:  # noqa: BLE001 - reported to the executive, who can send it again
+            raise HTTPException(status_code=502, detail=f"Telegram: {err}") from None
+        record["telegram"] = {"bot": "sale_review", "chatId": str(target["id"]), "messageId": sent.get("message_id")}
+        store.put(REVIEWS, record["id"], record)
+        # The transaction proofs follow under the message once the sale has synced (sale_review's poller)
+        sale_review.queue_old_client_files(sale_id, sent.get("message_id"), current_user.get("id") or "")
+        return {"ok": True, "messageId": sent.get("message_id"), "buttons": True}
+
+    link = review_link(cit._crm_base(cfg), token)
     try:
         chat_id = cit._chat_id(cfg)
         sent = cit._send(cfg, chat_id, build_message(alert, submitted_by, link), link, "✅ Approve / ❌ Decline")
@@ -378,13 +400,13 @@ def _tell_group(record: dict, text: str) -> None:
         log.warning("Could not post the old-client decision to Telegram: %s", err)
 
 
-@router.post("/review/{token}/approve")
-def approve(token: str, reviewer: str = Form("")):
-    record = _record_or_404(token)
-    name = _reviewer(reviewer)
-    claimed = _claim(record["id"])
+def approve_record(record_id: str, name: str) -> tuple:
+    """Approve: email only the invoice (no e-KYC, no e-Sign, no Welcome Kit) and move the sale on.
+    Returns (record, error): error is None when approved now, "" when it was already decided or is
+    in progress, or the reason the invoice could not be sent (the review stays pending for a retry)."""
+    claimed = _claim(record_id)
     if not claimed:
-        return _back(token)
+        return store.get(REVIEWS, record_id), ""
     issued = _now()
     try:
         sent = _email_invoice(claimed, issued)
@@ -399,7 +421,7 @@ def approve(token: str, reviewer: str = Form("")):
             current = store.get(REVIEWS, claimed["id"])
             current.update(status="pending", sendingSince=None, lastError=str(detail))
             store.put(REVIEWS, current["id"], current)
-        return _page(current, token, status_code=502)
+        return current, str(detail)
 
     d = claimed["details"]
     with store.transaction():
@@ -412,8 +434,46 @@ def approve(token: str, reviewer: str = Form("")):
                  "invoiceEmailedAt": issued.isoformat(), "invoiceEmailedTo": d["email"], "oldClientReviewedBy": name},
                 {"disposition": "Paid / Converted"},
                 f"Old client sale approved in Telegram review by {name}. Invoice {current['invoiceNumber']} emailed to {d['email']}.")
-    _tell_group(current, f"✅ <b>Approved</b> by {html.escape(name)}: invoice <code>{html.escape(current['invoiceNumber'])}</code> "
-                         f"emailed to {html.escape(d['email'])} for {cit._e(cit.client_name(d))}.")
+    return current, None
+
+
+def decline_record(record_id: str, name: str, reason: str = "") -> tuple:
+    """Decline: the sale goes back to the executive. Returns (record, applied)."""
+    reason = " ".join((reason or "").split())[:500]
+    with store.transaction():
+        current = store.get(REVIEWS, record_id)
+        if current["status"] != "pending":
+            return current, False
+        current.update(status="declined", decidedBy=name, decidedAt=_now().isoformat(), declineReason=reason)
+        store.put(REVIEWS, current["id"], current)
+    _update_crm(current, {"status": STATUS_DECLINED, "stage": STAGE_DECLINED, "oldClientReviewedBy": name,
+                          "declineReason": reason},
+                {"disposition": "Old Client Review Declined"},
+                f"Old client sale declined in Telegram review by {name}." + (f" Reason: {reason}" if reason else ""))
+    return current, True
+
+
+def _approved_line(record: dict, name: str) -> str:
+    d = record["details"]
+    return (f"✅ <b>Approved</b> by {html.escape(name)}: invoice <code>{html.escape(record['invoiceNumber'])}</code> "
+            f"emailed to {html.escape(d['email'])} for {cit._e(cit.client_name(d))}. No e-KYC / e-Sign.")
+
+
+def _declined_line(record: dict, name: str) -> str:
+    reason = record.get("declineReason")
+    return (f"❌ <b>Rejected</b> by {html.escape(name)} for {cit._e(cit.client_name(record['details']))}. Sent back to the executive."
+            + (f"\nReason: {html.escape(reason)}" if reason else ""))
+
+
+@router.post("/review/{token}/approve")
+def approve(token: str, reviewer: str = Form("")):
+    record = _record_or_404(token)
+    name = _reviewer(reviewer)
+    current, error = approve_record(record["id"], name)
+    if error:
+        return _page(current, token, status_code=502)
+    if error is None and not _by_buttons(current):
+        _tell_group(current, _approved_line(current, name))
     return _back(token)
 
 
@@ -421,18 +481,64 @@ def approve(token: str, reviewer: str = Form("")):
 def decline(token: str, reviewer: str = Form(""), reason: str = Form("")):
     record = _record_or_404(token)
     name = _reviewer(reviewer)
-    reason = " ".join((reason or "").split())[:500]
-    with store.transaction():
-        current = store.get(REVIEWS, record["id"])
-        if current["status"] != "pending":
-            return _back(token)
-        current.update(status="declined", decidedBy=name, decidedAt=_now().isoformat(), declineReason=reason)
-        store.put(REVIEWS, current["id"], current)
-    _update_crm(current, {"status": STATUS_DECLINED, "stage": STAGE_DECLINED, "oldClientReviewedBy": name,
-                          "declineReason": reason},
-                {"disposition": "Old Client Review Declined"},
-                f"Old client sale declined in Telegram review by {name}." + (f" Reason: {reason}" if reason else ""))
-    d = current["details"]
-    _tell_group(current, f"❌ <b>Declined</b> by {html.escape(name)} for {cit._e(cit.client_name(d))}."
-                         + (f"\nReason: {html.escape(reason)}" if reason else ""))
+    current, applied = decline_record(record["id"], name, reason)
+    if applied and not _by_buttons(current):
+        _tell_group(current, _declined_line(current, name))
     return _back(token)
+
+
+# ==========================================
+# Approve / Reject buttons (the Client Information review bot, sale_review.py)
+# ==========================================
+def _by_buttons(record: dict) -> bool:
+    return (record.get("telegram") or {}).get("bot") == "sale_review"
+
+
+def button_key(record: dict) -> str:
+    """The id carried by the buttons: the first 32 hex characters of the record id (Telegram allows 64 bytes)."""
+    return record["id"][:BUTTON_KEY_LEN]
+
+
+def _record_by_key(key: str) -> Optional[dict]:
+    if not re.fullmatch(r"[0-9a-f]{%d}" % BUTTON_KEY_LEN, key or ""):
+        return None
+    return next((r for r in store.containing(REVIEWS, key) if str(r.get("id", "")).startswith(key)), None)
+
+
+def button_message(record: dict, footer: str = "") -> str:
+    alert = cit.ClientInfoAlert(saleId=record.get("saleId") or "", leadId=record.get("leadId") or "",
+                                details=record.get("details") or {}, attachmentNames=record.get("attachmentNames") or [])
+    try:
+        at = datetime.fromisoformat(str(record.get("submittedAt")))
+    except ValueError:
+        at = None
+    lines = [cit.OLD_CLIENT_HEADER, "<b>Client Information Page: Sent to Telegram Review</b>",
+             "<i>Old Client: no e-KYC, no e-Sign and no Welcome Kit. Approve emails only the invoice to the client.</i>", "",
+             *cit.detail_lines(alert), "", *cit.submission_lines(alert, record.get("submittedBy") or "", at)]
+    if footer:
+        lines += ["", footer]
+    return cit.fit("\n".join(lines))
+
+
+def telegram_decision(key: str, approve_it: bool, by: str) -> tuple:
+    """A press of Approve / Reject under an Old Client message. Returns (record or None, footer, toast, done):
+    done is False when the invoice could not be emailed, so the buttons stay for another try."""
+    record = _record_by_key(key)
+    if not record:
+        return None, "⚠️ This Old Client submission is no longer in the CRM.", "This submission no longer exists.", True
+    if approve_it:
+        current, error = approve_record(record["id"], by)
+        if error:
+            return current, "", f"Invoice not emailed, nothing approved: {error}"[:190], False
+    else:
+        current, applied = decline_record(record["id"], by)
+        error = None if applied else ""
+    if error == "":  # decided earlier, or another approval is still sending
+        if current.get("status") == "sending":
+            return current, "", "The invoice is being emailed already. Please wait a moment.", False
+        who = f" by {html.escape(current['decidedBy'])}" if current.get("decidedBy") else ""
+        return current, f"ℹ️ Already decided: {html.escape(current.get('status') or '')}{who}", "Already decided.", True
+    when = datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST")
+    if approve_it:
+        return current, f"{_approved_line(current, by)} · {when}", "Approved: the invoice was emailed to the client.", True
+    return current, f"{_declined_line(current, by)} · {when}", "Rejected: sent back to the executive.", True

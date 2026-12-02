@@ -59,7 +59,7 @@ def test_submit_posts_every_detail_and_a_review_link_the_submitter_never_gets(oc
     assert "review" not in res.text.lower() and "token" not in res.text.lower()
     method, sent = calls[-1]
     assert method == "sendMessage" and sent["chat_id"] == "-100555"
-    for value in ("OLD CLIENT", "HDFC Bank · A/c 50200012345678", "Priya (E7)", "UPI", "IMPS", "DIXPS0140B", "Mr. Sree &lt;Kumar&gt;", "client@example.com", "Karnataka", "TXN1, TXN2",
+    for value in ("<b>OLD</b> · Old Client", "HDFC Bank · A/c 50200012345678", "Priya (E7)", "UPI", "IMPS", "DIXPS0140B", "Mr. Sree &lt;Kumar&gt;", "client@example.com", "Karnataka", "TXN1, TXN2",
                   "₹5,000.00", "₹762.71", "receipt.png", "Approve / Decline"):
         assert value in sent["text"], value
     path = link_from(calls)
