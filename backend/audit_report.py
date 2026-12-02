@@ -34,14 +34,14 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 
 try:
     from backend import store, salary, invoice, pdf_tables
-    from backend.auth import get_current_user, ensure_can_download
+    from backend.auth import get_current_user, ensure_can_download, granted_features
     from backend.running_account import rupees, IST
 except ImportError:
     import store
     import salary
     import invoice
     import pdf_tables
-    from auth import get_current_user, ensure_can_download
+    from auth import get_current_user, ensure_can_download, granted_features
     from running_account import rupees, IST
 
 
@@ -80,7 +80,7 @@ router = APIRouter(prefix="/api/audit-reports/client-fee", tags=["audit-reports"
 # Access
 # ==========================================
 def _allowed(user: dict) -> bool:
-    perms = (store.get("userPermissions", user["id"]) or {}).get("value")
+    perms = granted_features(user)
     if isinstance(perms, dict) and isinstance(perms.get(FEATURE_ID), bool):
         return perms[FEATURE_ID]
     return user.get("role") in DEFAULT_ROLES

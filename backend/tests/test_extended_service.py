@@ -219,13 +219,13 @@ def test_send_welcome_kit_granted_to_a_non_admin_is_scoped_to_their_team(ext):
     s.put("sales", "SL-MINE", _sale("SL-MINE", 1000, _ago(3), submittedByUserId=exec_id))
     # Not granted: Super Admin / Admin only, as before
     assert crm.client.get("/api/email/welcome-kit/preview/SL-MINE", headers=tok).status_code == 403
-    s.put("userPermissions", exec_id, {"id": exec_id, "value": {"send-welcome-kit": True}})
+    s.put("rolePermissions", "Executive", {"id": "Executive", "value": {"send-welcome-kit": True}})
     assert crm.client.get("/api/email/welcome-kit/preview/SL-MINE", headers=tok).status_code == 200
     # Someone else's client stays out of reach
     assert crm.client.get("/api/email/welcome-kit/preview/SL-2", headers=tok).status_code == 404
     res = crm.client.post("/api/email/welcome-kit/send", headers=tok, json={"saleId": "SL-2"})
     assert res.status_code == 404
-    s.delete("userPermissions", exec_id)
+    s.delete("rolePermissions", "Executive")
 
 
 def test_client_status_old_client_only_when_every_sale_is_a_renewal(ext):

@@ -28,13 +28,13 @@ from pydantic import BaseModel, Field
 
 try:
     from backend import store, invoice, email_kit, salary
-    from backend.auth import get_current_user, ensure_can_download
+    from backend.auth import get_current_user, ensure_can_download, granted_features
 except ImportError:
     import store
     import invoice
     import email_kit
     import salary
-    from auth import get_current_user, ensure_can_download
+    from auth import get_current_user, ensure_can_download, granted_features
 
 
 FEATURE_ID = "extended-service"
@@ -64,8 +64,8 @@ router = APIRouter(prefix="/api/extended-service", tags=["extended-service"])
 # Access
 # ==========================================
 def _allowed(user: dict) -> bool:
-    """Same rule as hasPermission() in CRMContext.jsx: a Feature Access override first, then the role."""
-    perms = (store.get("userPermissions", user["id"]) or {}).get("value")
+    """Same rule as hasPermission() in CRMContext.jsx: the role's Feature Access switch first, then its default."""
+    perms = granted_features(user)
     if isinstance(perms, dict) and isinstance(perms.get(FEATURE_ID), bool):
         return perms[FEATURE_ID]
     return user.get("role") in DEFAULT_ROLES

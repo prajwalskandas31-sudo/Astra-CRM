@@ -18,12 +18,12 @@ from pydantic import BaseModel
 
 try:
     from backend import store
-    from backend.auth import get_current_user, is_admin, role_rank, explicitly_granted
+    from backend.auth import get_current_user, is_admin, role_rank, explicitly_granted, permission_role
     from backend.broadcasts import DELETED_PAID, forget_paid_client
     from backend import sale_review, client_lock
 except ImportError:
     import store
-    from auth import get_current_user, is_admin, role_rank, explicitly_granted
+    from auth import get_current_user, is_admin, role_rank, explicitly_granted, permission_role
     from broadcasts import DELETED_PAID, forget_paid_client
     import sale_review
     import client_lock
@@ -343,6 +343,23 @@ def _own_entry(user: dict, doc: dict) -> bool:
     return is_admin(user) or doc.get("id") == user["id"]
 
 
+def _own_role_entry(user: dict, doc: dict) -> bool:
+    return is_admin(user) or doc.get("id") == permission_role(user.get("role"))
+
+
+def _role_permissions_check(user: dict, old: Optional[dict], new: Optional[dict]) -> Optional[str]:
+    """Feature Access switches: {featureId: true/false} for one role (never the Super Admin's, who has everything)."""
+    if new is None:
+        return None
+    if new.get("id") == "Super Admin":
+        return "The Super Admin always has every feature."
+    value = new.get("value")
+    if not isinstance(value, dict) or len(value) > 500 or not all(
+            isinstance(k, str) and len(k) <= 80 and isinstance(v, bool) for k, v in value.items()):
+        return "Feature Access switches must be on/off values per feature."
+    return None
+
+
 def _is_date_key(value) -> bool:
     try:
         return isinstance(value, str) and len(value) == 10 and bool(time.strptime(value, "%Y-%m-%d"))
@@ -445,7 +462,8 @@ POLICIES: Dict[str, Policy] = {
     "services": Policy(read=EVERYONE, write=SUPER_ADMIN, check=_service_check),
     "userCustomFields": Policy(read=EVERYONE, write=SUPER_ADMIN),
     # Key/value collections: one record {"id": key, "value": ...} per top-level key
-    "userPermissions": Policy(read=EVERYONE, write=SUPER_ADMIN, visible=_own_entry),
+    # Feature Access: one record per role; a user reads their own role's switches (admins read all)
+    "rolePermissions": Policy(read=EVERYONE, write=SUPER_ADMIN, visible=_own_role_entry, check=_role_permissions_check),
     "financialSettings": Policy(read=EVERYONE, write=SUPER_ADMIN, redact=_redact_passwords),
     "voiceAgentSettings": Policy(read=EVERYONE, write=SUPER_ADMIN),
     "companyProfile": Policy(read=EVERYONE, write=SUPER_ADMIN, check=_company_profile_check),

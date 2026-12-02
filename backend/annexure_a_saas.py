@@ -32,12 +32,12 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Response
 
 try:
     from backend import store, invoice
-    from backend.auth import get_current_user, ensure_can_download
+    from backend.auth import get_current_user, ensure_can_download, granted_features
     from backend.running_account import IST
 except ImportError:
     import store
     import invoice
-    from auth import get_current_user, ensure_can_download
+    from auth import get_current_user, ensure_can_download, granted_features
     from running_account import IST
 
 
@@ -78,7 +78,7 @@ router = APIRouter(prefix="/api/annexure-a-saas", tags=["annexure-a-saas"])
 # Access
 # ==========================================
 def _allowed(user: dict) -> bool:
-    perms = (store.get("userPermissions", user["id"]) or {}).get("value")
+    perms = granted_features(user)
     if isinstance(perms, dict) and isinstance(perms.get(FEATURE_ID), bool):
         return perms[FEATURE_ID]
     return user.get("role") in DEFAULT_ROLES

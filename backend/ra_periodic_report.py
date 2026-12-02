@@ -28,14 +28,14 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 try:
     from backend import store, audit_report, reports
-    from backend.auth import get_current_user
+    from backend.auth import get_current_user, granted_features
     from backend.running_account import IST
     from backend.sync import INDIAN_STATES
 except ImportError:
     import store
     import audit_report
     import reports
-    from auth import get_current_user
+    from auth import get_current_user, granted_features
     from running_account import IST
     from sync import INDIAN_STATES
 
@@ -62,7 +62,7 @@ router = APIRouter(prefix="/api/ra-periodic-report", tags=["ra-periodic-report"]
 # Access
 # ==========================================
 def _allowed(user: dict) -> bool:
-    perms = (store.get("userPermissions", user["id"]) or {}).get("value")
+    perms = granted_features(user)
     if isinstance(perms, dict) and isinstance(perms.get(FEATURE_ID), bool):
         return perms[FEATURE_ID]
     return user.get("role") in DEFAULT_ROLES

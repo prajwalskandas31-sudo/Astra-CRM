@@ -113,7 +113,7 @@ const readHash = () => {
 
 const AppContent = () => {
   const {
-    authToken, currentUser, simulatedRole, hasPermission, userPermissions, triggerEKycAndESign, sales,
+    authToken, currentUser, simulatedRole, hasPermission, rolePermissions, triggerEKycAndESign, sales,
     loginDisclaimer, loginDisclaimerPending, loginDisclaimerReady, acknowledgeLoginDisclaimer, handleLogout, companyProfile
   } = useCRM();
   const { showToast } = useToast();
@@ -184,7 +184,7 @@ const AppContent = () => {
       const fallbackTab = allTabs.find(t => hasPermission(t)) || 'dashboard';
       setActiveTab(fallbackTab);
     }
-  }, [currentUser?.id, simulatedRole, activeTab, userPermissions]);
+  }, [currentUser?.id, simulatedRole, activeTab, rolePermissions]);
 
   // The e-KYC link at the end of the Client Information message in Telegram (?ekyc=<saleId>):
   // runs the same "Trigger e-KYC & E-Sign" as Sale Approvals once the user has signed in.

@@ -543,6 +543,10 @@ if (typeof window !== 'undefined' && localStorage.getItem('crm_storage_version')
   cacheSet('crm_storage_version', DATA_STORAGE_VERSION);
 }
 
+// Roles whose access Feature Access sets (the Super Admin always has everything); custom roles are added to these
+export const PERMISSION_ROLES = ['Admin', 'Manager', 'Team Leader', 'Executive'];
+export const permissionRole = (role) => (role === 'Team Lead' ? 'Team Leader' : (role || '').trim());
+
 export const FEATURE_CATEGORIES = [
   'Core CRM & Pipeline',
   'User Directory & Team',
@@ -1012,8 +1016,11 @@ export const CRMProvider = ({ children }) => {
   }, [userShortcutSettings]);
 
   // ── Feature Access & Permissions Management ─────────────────────────────
-  const [userPermissions, setUserPermissions] = useState(() => {
-    const saved = localStorage.getItem('crm_user_permissions');
+  // Permissions are set per ROLE (backend/auth.py, collection "rolePermissions"): {role: {featureId: bool}}.
+  // A switch applies to every user of that role; features without one keep the role's default.
+  const [rolePermissions, setRolePermissions] = useState(() => {
+    try { localStorage.removeItem('crm_user_permissions'); } catch (e) { /* the old per-user switches are gone */ }
+    const saved = localStorage.getItem('crm_role_permissions');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -1024,8 +1031,8 @@ export const CRMProvider = ({ children }) => {
   });
 
   useEffect(() => {
-    cacheSet('crm_user_permissions', JSON.stringify(userPermissions));
-  }, [userPermissions]);
+    cacheSet('crm_role_permissions', JSON.stringify(rolePermissions));
+  }, [rolePermissions]);
 
   // ─── Leegality API Integration Config ──────────────────────────────────────
   const [leegalityConfig, setLeegalityConfigState] = useState(() => getLeegalityConfig());
@@ -1035,86 +1042,57 @@ export const CRMProvider = ({ children }) => {
     setLeegalityConfigState(updated);
   };
 
-  const hasPermission = (featureId, targetUserId = null) => {
-    const targetId = targetUserId || currentUser?.id || 'usr-1';
-    const targetUser = (users || []).find(u => u.id === targetId) || currentUser;
-    const effectiveRole = targetUser?.role || (targetId === currentUser?.id ? simulatedRole : 'Executive');
-
-    // 1. Check explicit user permission set by Super Admin
-    if (userPermissions && userPermissions[targetId] && typeof userPermissions[targetId][featureId] === 'boolean') {
-      return userPermissions[targetId][featureId];
-    }
-
-    // 2. Super Admin has all permissions by default
-    if (effectiveRole === 'Super Admin' || simulatedRole === 'Super Admin' || currentUser?.role === 'Super Admin') {
-      return true;
-    }
-
-    // 3. Fall back to role default baseline
+  /** Whether a role has a feature: the Super Admin's switch for that role, else the role's default. */
+  const roleHasPermission = (role, featureId) => {
+    const r = permissionRole(role);
+    if (r === 'Super Admin') return true;
+    const explicit = rolePermissions?.[r]?.[featureId];
+    if (typeof explicit === 'boolean') return explicit;
     const feature = CRM_FEATURES.find(f => f.id === featureId);
-    if (feature && Array.isArray(feature.defaultForRoles)) {
-      return feature.defaultForRoles.includes(effectiveRole);
+    return !!feature?.defaultForRoles?.includes(r);
+  };
+
+  /** Whether a user (by default the signed-in one) has a feature: always decided by THAT user's role. */
+  const hasPermission = (featureId, targetUserId = null) => {
+    const self = !targetUserId || targetUserId === currentUser?.id;
+    if (self) {
+      if (currentUser?.role === 'Super Admin') return true;
+      return roleHasPermission(currentUser?.role || simulatedRole, featureId);
     }
-
-    return false;
+    const target = (users || []).find(u => u.id === targetUserId);
+    return roleHasPermission(target?.role || 'Executive', featureId);
   };
 
-  const updateUserPermission = (userId, featureId, isEnabled) => {
-    setUserPermissions(prev => {
-      const userPerms = prev[userId] ? { ...prev[userId] } : {};
-      userPerms[featureId] = isEnabled;
-      return {
-        ...prev,
-        [userId]: userPerms
-      };
-    });
+  const updateRolePermission = (role, featureId, isEnabled) => {
+    const r = permissionRole(role);
+    if (!r || r === 'Super Admin') return;
+    setRolePermissions(prev => ({ ...prev, [r]: { ...(prev[r] || {}), [featureId]: !!isEnabled } }));
   };
 
-  const updateUserAllPermissions = (userId, permsMap) => {
-    setUserPermissions(prev => ({
-      ...prev,
-      [userId]: { ...(prev[userId] || {}), ...permsMap }
-    }));
+  const setRoleFeatures = (role, permsMap) => {
+    const r = permissionRole(role);
+    if (!r || r === 'Super Admin') return;
+    setRolePermissions(prev => ({ ...prev, [r]: { ...(prev[r] || {}), ...permsMap } }));
   };
 
-  const grantAllPermissions = (userId) => {
-    const allGranted = {};
-    CRM_FEATURES.forEach(f => {
-      allGranted[f.id] = true;
-    });
-    setUserPermissions(prev => ({
-      ...prev,
-      [userId]: allGranted
-    }));
-  };
+  const grantAllRolePermissions = (role) => setRoleFeatures(role, Object.fromEntries(CRM_FEATURES.map(f => [f.id, true])));
 
-  const revokeAllOptionalPermissions = (userId) => {
-    const revoked = {};
-    CRM_FEATURES.forEach(f => {
-      revoked[f.id] = f.id === 'dashboard'; // only keep basic dashboard
-    });
-    setUserPermissions(prev => ({
-      ...prev,
-      [userId]: revoked
-    }));
-  };
+  const revokeOptionalRolePermissions = (role) =>
+    setRoleFeatures(role, Object.fromEntries(CRM_FEATURES.map(f => [f.id, f.id === 'dashboard'])));  // only the basic dashboard
 
-  const resetUserPermissionsToDefault = (userId) => {
-    setUserPermissions(prev => {
+  const resetRolePermissions = (role) => {
+    const r = permissionRole(role);
+    setRolePermissions(prev => {
       const copy = { ...prev };
-      delete copy[userId];
+      delete copy[r];
       return copy;
     });
   };
 
-  const getUserPermissionCount = (userId) => {
-    const total = CRM_FEATURES.length;
-    let enabled = 0;
-    CRM_FEATURES.forEach(f => {
-      if (hasPermission(f.id, userId)) enabled++;
-    });
-    return { enabled, total };
-  };
+  const getRolePermissionCount = (role) => ({
+    enabled: CRM_FEATURES.filter(f => roleHasPermission(role, f.id)).length,
+    total: CRM_FEATURES.length
+  });
 
   const canSwitchProfiles = () => !isBackendAuthoritative() || authUser?.role === 'Super Admin';
 
@@ -1510,7 +1488,7 @@ export const CRMProvider = ({ children }) => {
     paidClients: { value: paidClients, setValue: setPaidClients, kind: 'list', canWrite: isSyncAdmin, importLocal: true },
     services: { value: services, setValue: setServices, kind: 'list', canWrite: isSyncSuperAdmin, keepWhenServerEmpty: true },
     userCustomFields: { value: userCustomFields, setValue: setUserCustomFields, kind: 'list', canWrite: isSyncSuperAdmin, keepWhenServerEmpty: true },
-    userPermissions: { value: userPermissions, setValue: setUserPermissions, kind: 'map', canWrite: isSyncSuperAdmin, keepWhenServerEmpty: true },
+    rolePermissions: { value: rolePermissions, setValue: setRolePermissions, kind: 'map', canWrite: isSyncSuperAdmin },
     financialSettings: { value: financialSettings, setValue: setFinancialSettings, kind: 'map', canWrite: isSyncSuperAdmin,
       keepWhenServerEmpty: true, defaults: DEFAULT_FINANCIAL_SETTINGS },
     voiceAgentSettings: { value: voiceAgentSettings, setValue: setVoiceAgentSettings, kind: 'map', canWrite: isSyncSuperAdmin,
@@ -3926,14 +3904,17 @@ export const CRMProvider = ({ children }) => {
       // ─── Feature Access & Permissions Management ────────────
       CRM_FEATURES,
       FEATURE_CATEGORIES,
-      userPermissions,
+      PERMISSION_ROLES,
+      permissionRole,
+      rolePermissions,
       hasPermission,
-      updateUserPermission,
-      updateUserAllPermissions,
-      grantAllPermissions,
-      revokeAllOptionalPermissions,
-      resetUserPermissionsToDefault,
-      getUserPermissionCount,
+      roleHasPermission,
+      updateRolePermission,
+      setRoleFeatures,
+      grantAllRolePermissions,
+      revokeOptionalRolePermissions,
+      resetRolePermissions,
+      getRolePermissionCount,
       // ─── Services Master (Super Admin) ──────────────────────
       services,
       addService,
@@ -4023,8 +4004,9 @@ export const CRMProvider = ({ children }) => {
  * which is always correct. Keep the lists in step when a getter starts reading more state.
  */
 const GETTER_DEPS = {
-  hasPermission: ['currentUser', 'users', 'simulatedRole', 'userPermissions'],
-  getUserPermissionCount: ['currentUser', 'users', 'simulatedRole', 'userPermissions'],
+  hasPermission: ['currentUser', 'users', 'simulatedRole', 'rolePermissions'],
+  roleHasPermission: ['rolePermissions'],
+  getRolePermissionCount: ['rolePermissions'],
   isShortcutEnabled: ['currentUser', 'userShortcutSettings'],
   canSwitchProfiles: ['authUser'],
   checkDuplicatePhone2: ['leads', 'users']

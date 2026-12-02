@@ -81,7 +81,7 @@ def test_errors_and_access(data):
     assert get(data, payDate="2026-02-30").status_code == 400
     # Feature Access can grant it to another role
     admin = next(u for u in data.store.all("users") if u.get("email") == ADMIN)
-    data.store.put("userPermissions", admin["id"], {"id": admin["id"], "value": {"payslip-block": True}})
+    data.store.put("rolePermissions", "Admin", {"id": "Admin", "value": {"payslip-block": True}})
     assert get(data, who=ADMIN).status_code == 200
 
 

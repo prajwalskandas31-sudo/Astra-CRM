@@ -21,10 +21,10 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 
 try:
     from backend import store
-    from backend.auth import get_current_user
+    from backend.auth import get_current_user, granted_features
 except ImportError:
     import store
-    from auth import get_current_user
+    from auth import get_current_user, granted_features
 
 
 FEATURE_ID = "ra-compliance"
@@ -69,7 +69,7 @@ router = APIRouter(prefix="/api/ra-compliance", tags=["ra-compliance"])
 # Access
 # ==========================================
 def _allowed(user: dict) -> bool:
-    perms = (store.get("userPermissions", user["id"]) or {}).get("value")
+    perms = granted_features(user)
     if isinstance(perms, dict) and isinstance(perms.get(FEATURE_ID), bool):
         return perms[FEATURE_ID]
     return user.get("role") in DEFAULT_ROLES

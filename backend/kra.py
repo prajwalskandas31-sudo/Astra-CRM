@@ -29,12 +29,12 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 
 try:
     from backend import report_style, store
-    from backend.auth import get_current_user, is_admin, ensure_can_download
+    from backend.auth import get_current_user, is_admin, ensure_can_download, granted_features
     from backend.sync import team_ids
 except ImportError:
     import report_style
     import store
-    from auth import get_current_user, is_admin, ensure_can_download
+    from auth import get_current_user, is_admin, ensure_can_download, granted_features
     from sync import team_ids
 
 
@@ -90,9 +90,8 @@ def fetch_from_cvl(pan: str) -> List[Tuple[str, str]]:
 # Access
 # ==========================================
 def can_use(user: dict) -> bool:
-    """Feature Access first (an explicit on/off for this user), then Super Admin, then the role defaults."""
-    entry = store.get("userPermissions", user["id"]) or {}
-    explicit = (entry.get("value") or {}).get(FEATURE_ID)
+    """Feature Access first (the on/off for this user's role), then Super Admin, then the role defaults."""
+    explicit = granted_features(user).get(FEATURE_ID)
     if isinstance(explicit, bool):
         return explicit
     return user.get("role") in DEFAULT_ROLES

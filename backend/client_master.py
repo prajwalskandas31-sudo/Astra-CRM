@@ -21,13 +21,13 @@ from pydantic import BaseModel
 
 try:
     from backend import store, invoice
-    from backend.auth import get_current_user, verify_password, check_not_locked, record_failure, clear_failures, ensure_can_download
+    from backend.auth import get_current_user, verify_password, check_not_locked, record_failure, clear_failures, ensure_can_download, granted_features
     from backend.old_client_review import REVIEWS, INVOICE_PDFS
     from backend.sync import INDIAN_STATES
 except ImportError:
     import store
     import invoice
-    from auth import get_current_user, verify_password, check_not_locked, record_failure, clear_failures, ensure_can_download
+    from auth import get_current_user, verify_password, check_not_locked, record_failure, clear_failures, ensure_can_download, granted_features
     from old_client_review import REVIEWS, INVOICE_PDFS
     from sync import INDIAN_STATES
 
@@ -56,8 +56,8 @@ router = APIRouter(prefix="/api/client-master", tags=["client-master"])
 # Access
 # ==========================================
 def _allowed(user: dict) -> bool:
-    """Same rule as hasPermission() in CRMContext.jsx: a Feature Access override first, then the role."""
-    perms = (store.get("userPermissions", user["id"]) or {}).get("value")
+    """Same rule as hasPermission() in CRMContext.jsx: the role's Feature Access switch first, then its default."""
+    perms = granted_features(user)
     if isinstance(perms, dict) and isinstance(perms.get(FEATURE_ID), bool):
         return perms[FEATURE_ID]
     return user.get("role") in DEFAULT_ROLES

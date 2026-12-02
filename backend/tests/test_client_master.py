@@ -80,11 +80,11 @@ def test_unknown_and_invalid_queries(crm, tok):
 def test_executive_needs_feature_access(crm, tok):
     assert search(crm, tok["exec"], PAN).status_code == 403
     res = crm.client.post("/api/sync", headers=bearer(tok["sa"]), json={"collections": {
-        "userPermissions": {"upserts": [{"id": "usr-3", "value": {"client-master": True}}]}}})
+        "rolePermissions": {"upserts": [{"id": "Executive", "value": {"client-master": True}}]}}})
     assert res.status_code == 200, res.text
     assert search(crm, tok["exec"], PAN).status_code == 200
     crm.client.post("/api/sync", headers=bearer(tok["sa"]), json={"collections": {
-        "userPermissions": {"upserts": [{"id": "usr-3", "value": {"client-master": False}}]}}})
+        "rolePermissions": {"upserts": [{"id": "Executive", "value": {"client-master": False}}]}}})
     assert search(crm, tok["exec"], PAN).status_code == 403
 
 

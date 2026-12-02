@@ -27,9 +27,9 @@ DOWNLOADS = [
 @pytest.fixture
 def exec_with_every_block(crm):
     """The Executive is granted every one of these blocks, so only the download rule can refuse them."""
-    crm.store.put("userPermissions", EXEC_ID, {"id": EXEC_ID, "value": {f: True for f in FEATURES}})
+    crm.store.put("rolePermissions", "Executive", {"id": "Executive", "value": {f: True for f in FEATURES}})
     yield
-    crm.store.delete("userPermissions", EXEC_ID)
+    crm.store.delete("rolePermissions", "Executive")
 
 
 def test_only_admin_roles_may_download(crm):
