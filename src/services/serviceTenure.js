@@ -115,6 +115,10 @@ export const getAgreementProgress = (record, today = todayKey()) => {
   return { ...progress, signed, expiry, expired, state };
 };
 
+/** Same segment, ignoring case and spacing (as backend/broadcasts.py _same_segment does). */
+export const sameSegment = (a, b) =>
+  String(a || '').split(/\s+/).filter(Boolean).join(' ').toLowerCase() === String(b || '').split(/\s+/).filter(Boolean).join(' ').toLowerCase();
+
 // Trading segments a client can be enabled for in the Telegram Control Block; stored on the paid client as `segments`
 export const TRADING_SEGMENTS = [
   'NSE DERIVATIVES',
