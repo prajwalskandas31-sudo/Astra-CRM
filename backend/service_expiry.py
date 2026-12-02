@@ -21,12 +21,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 try:
-    from backend import store, email_kit
+    from backend import store, email_kit, client_lock
     from backend.auth import require_roles
     from backend.broadcasts import PAID_CLIENTS, PAID_STATUS_EXPIRED, IST
 except ImportError:
     import store
     import email_kit
+    import client_lock
     from auth import require_roles
     from broadcasts import PAID_CLIENTS, PAID_STATUS_EXPIRED, IST
 
@@ -229,6 +230,8 @@ def run_check(today: Optional[str] = None) -> dict:
             if updated:
                 store.put(PAID_CLIENTS, client["id"], updated)
                 disabled.append(client["id"])
+                # Tenure over: the client's lead is a New Lead again (New Client form and e-Sign unlocked)
+                client_lock.on_service_expired(updated, today)
         if settings["enabled"]:
             age = _days_since(client["serviceEndDate"], today)
             if age is not None and age <= CATCH_UP_DAYS:

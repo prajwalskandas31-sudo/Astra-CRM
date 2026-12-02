@@ -23,6 +23,7 @@ import {
   Search
 } from 'lucide-react';
 import { lazyNamed } from '../lib/lazyNamed';
+import { postCallLocked, LOCKED_POST_CALL } from '../lib/clientInfoLock';
 import '../styles/dashboard.css';
 
 // Loaded when first opened: Lead History brings the Excel library, the client form is large
@@ -46,6 +47,7 @@ export const MyWorkspace = ({ initialStage = null }) => {
     userShortcutSettings,
     submitLeadRequest,
     users,
+    sales,
     hasPermission
   } = useCRM();
   const { showToast } = useToast();
@@ -553,12 +555,17 @@ export const MyWorkspace = ({ initialStage = null }) => {
                       </div>
                     </td>
 
-                    {/* 5. POST CALL ACTION */}
+                    {/* 5. POST CALL ACTION: locked from Send to Review until the client e-Signs (not for the Super Admin) */}
                     <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      {(() => {
+                        const locked = !isSuperAdmin && postCallLocked(l, sales);
+                        const lockedStyle = locked ? { opacity: 0.5, cursor: 'not-allowed' } : {};
+                        return (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }} title={locked ? LOCKED_POST_CALL : undefined}>
                         <button
                           className="btn-primary"
-                          style={{ padding: '6px 12px', fontSize: '0.78rem' }}
+                          style={{ padding: '6px 12px', fontSize: '0.78rem', ...lockedStyle }}
+                          disabled={locked}
                           onClick={() => handleSimulateCallDisconnect(l)}
                         >
                           <PhoneOff size={13} /> Call Disconnect
@@ -573,15 +580,24 @@ export const MyWorkspace = ({ initialStage = null }) => {
                               fontSize: '0.78rem',
                               color: '#10b981',
                               borderColor: 'rgba(16, 185, 129, 0.35)',
-                              background: 'rgba(16, 185, 129, 0.08)'
+                              background: 'rgba(16, 185, 129, 0.08)',
+                              ...lockedStyle
                             }}
+                            disabled={locked}
                             onClick={() => handleDirectConvertToPaid(l)}
                             title="Lock selection to Paid / Converted and open Client Information Page"
                           >
                             <Lock size={12} /> Convert to Paid
                           </button>
                         )}
+                        {locked && (
+                          <span style={{ flexBasis: '100%', fontSize: '0.7rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                            <Lock size={10} /> Locked until e-Sign
+                          </span>
+                        )}
                       </div>
+                        );
+                      })()}
                     </td>
                   </tr>
                 ))
