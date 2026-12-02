@@ -74,7 +74,7 @@ def test_old_client_pan_fills_identity_and_contact_from_the_newest_record(crm, t
     assert d["clientName"] == "Lakshmi Rao" and d["clientPrefix"] == "Mrs." and d["email"] == "lakshmi@example.com"
     assert d["phone2"] == "9000000002" and d["clientState"] == "Kerala"
     # Only the identity & contact fields: never Phone 1, transactions, money or anything else
-    assert set(d) <= {"clientCategory", "clientPrefix", "clientName", "firmName", "gstin", "email", "phone2", "clientState"}
+    assert set(d) <= {"clientCategory", "clientPrefix", "clientName", "firmName", "gstin", "email", "phone2", "clientState", "gstCertificateFile"}
 
 
 def test_unknown_pan_and_bad_pan(crm, tok):
@@ -102,3 +102,35 @@ def test_lookups_are_rate_limited_per_user(crm, tok):
 def test_signed_out_users_get_nothing(crm, tok):
     assert crm.client.get("/api/sync/pan-details", params={"pan": "EEEPL5555E"}).status_code in (401, 403)
     assert crm.client.get("/api/sync/txn-check", params={"txn": "UTR0002"}).status_code in (401, 403)
+
+
+CERT = {"name": "gst.pdf", "size": "12.0 KB", "type": "application/pdf", "dataUrl": "data:application/pdf;base64,JVBERi0x"}
+
+
+def test_non_individual_old_client_gets_its_firm_gstin_and_certificate(crm, tok):
+    crm.store.put("sales", "ni-sale", {
+        "id": "ni-sale", "leadId": "ni-lead", "submittedByUserId": "usr-6", "panNumber": "FIRMP1234F", "status": "E-Signed & Converted",
+        "date": "2026-11-01", "fullClientInfo": {"panNumber": "FIRMP1234F", "clientCategory": "Non-Individual", "clientName": "Ravi",
+                                                 "firmName": "Apex Securities Pvt Ltd", "gstin": "29ABCDE1234F1Z5",
+                                                 "gstCertificateFile": CERT, "email": "apex@example.com"}})
+    d = details(crm, tok["exec"], "FIRMP1234F").json()["details"]
+    assert d["clientCategory"] == "Non-Individual" and d["firmName"] == "Apex Securities Pvt Ltd"
+    assert d["gstin"] == "29ABCDE1234F1Z5"
+    # Sold by another team (usr-6): the details come, the certificate file does not
+    assert "gstCertificateFile" not in d
+    crm.store.put("sales", "ni-sale", {**crm.store.get("sales", "ni-sale"), "submittedByUserId": "usr-3"})
+    d = details(crm, tok["exec"], "FIRMP1234F").json()["details"]
+    assert d["gstCertificateFile"]["dataUrl"] == CERT["dataUrl"]
+
+
+def test_an_individuals_placeholder_firm_name_is_never_filled_in(crm, tok):
+    # Older Paid block entries carry the lead's placeholder "<name> Co." as a firm name
+    crm.store.put("paidClients", "ind-paid", {"id": "ind-paid", "panNumber": "INDVP1234I", "clientName": "Chiranjeevi",
+                                              "firmName": "Chiranjeevi Co.", "createdAt": "2026-11-02"})
+    crm.store.put("sales", "ind-sale", {"id": "ind-sale", "leadId": "ind-lead", "submittedByUserId": "usr-6", "panNumber": "INDVP1234I",
+                                        "status": "E-Signed & Converted", "date": "2026-11-01",
+                                        "fullClientInfo": {"panNumber": "INDVP1234I", "clientCategory": "Individual",
+                                                           "clientName": "Chiranjeevi", "firmName": "Chiranjeevi Co."}})
+    d = details(crm, tok["exec"], "INDVP1234I").json()["details"]
+    assert d["clientName"] == "Chiranjeevi" and d["clientCategory"] == "Individual"
+    assert "firmName" not in d and "gstin" not in d and "gstCertificateFile" not in d
