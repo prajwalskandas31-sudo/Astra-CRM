@@ -1759,3 +1759,17 @@ input:-webkit-autofill:focus {
 .crm-table th { white-space: nowrap; }
 /* Wide tables scroll sideways with a visible bar instead of looking cut off */
 .table-responsive { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.18) transparent; padding-bottom: 2px; }
+
+/* Telegram Control Block: client × segment checkbox matrix */
+.tg-matrix th.tg-seg-head, .tg-matrix td.tg-seg-cell { text-align: center; }
+.tg-seg-head label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; }
+.tg-seg-head small { display: block; margin-top: 3px; font-size: 0.66rem; font-weight: 500; color: var(--text-muted); text-transform: none; letter-spacing: 0; white-space: nowrap; }
+.tg-bot-off { color: var(--status-danger); }
+.tg-check { width: 16px; height: 16px; accent-color: var(--accent-primary, #6366f1); cursor: pointer; vertical-align: middle; }
+.tg-check:disabled { cursor: not-allowed; opacity: 0.45; }
+.tg-matrix tr.tg-expired td { opacity: 0.55; }
+.tg-matrix tr.tg-expired td.tg-seg-cell { opacity: 1; }
+.tg-expired-tag {
+  margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 0.64rem; font-weight: 700;
+  color: var(--status-danger); background: var(--status-danger-bg, rgba(239, 68, 68, 0.12));
+}

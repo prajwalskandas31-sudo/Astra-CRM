@@ -9,7 +9,7 @@ import {
   getEKycLight
 } from '../services/leegalityService';
 import { getPrimarySignatory, pullSignaturesFromServer } from '../services/digitalSignatureService';
-import { buildPaidClient, defaultSegmentsForService, disableTelegram, isTenureOver, todayKey, PAID_STATUS_EXPIRED } from '../services/serviceTenure';
+import { buildPaidClient, defaultSegmentsForService, disableTelegram, isTenureOver, todayKey, PAID_STATUS_EXPIRED, sameSegment } from '../services/serviceTenure';
 import { API_BASE_URL, isBackendEnabled, isBackendAuthoritative, readErrorDetail } from '../services/backendConfig';
 import { useServerSync } from '../services/serverSync';
 import { eSignBlockReason, REJECTED_DISPOSITION } from '../lib/clientInfoLock';
@@ -790,23 +790,15 @@ export const CRM_FEATURES = [
     id: 'telegram-control',
     name: 'Telegram Control Block',
     category: 'Sales & Approvals',
-    description: 'Who each Telegram bot sends to (Target Scope), the clients selected for each bot, the Demo Clients and the Trade Call Broadcasts log.',
+    description: 'Which trading segments each Paid client gets calls for (one bot per segment), the Demo Clients and the Trade Call Broadcasts log.',
     defaultForRoles: ['Super Admin', 'Admin']
   },
   {
-    id: 'telegram-target-scope',
+    id: 'telegram-segments',
     parentId: 'telegram-control',
-    name: 'Telegram Control › Target Scope',
+    name: 'Telegram Control › Client Segments',
     category: 'Sales & Approvals',
-    description: 'Choose who each bot sends to: Selected Clients, All Clients / All Services, One Service for All Clients, or a combination.',
-    defaultForRoles: ['Super Admin', 'Admin']
-  },
-  {
-    id: 'telegram-select-clients',
-    parentId: 'telegram-control',
-    name: 'Telegram Control › Select Clients',
-    category: 'Sales & Approvals',
-    description: 'Search every client in the CRM by name and select the clients a bot (Bot 4 by default) sends its calls to.',
+    description: 'Tick NSE DERIVATIVES, MCX DERIVATIVES, BSE DERIVATIVES and NSE BSE EQUITY per Paid client (with Select All per segment and for all four). Each bot sends its calls only to the clients ticked for its segment.',
     defaultForRoles: ['Super Admin', 'Admin']
   },
   {
@@ -3631,8 +3623,23 @@ export const CRMProvider = ({ children }) => {
     setPaidClients(prev => prev.map(p => {
       if (p.id !== paidId || p.status === PAID_STATUS_EXPIRED || isTenureOver(p)) return p;
       const current = Array.isArray(p.segments) ? p.segments : [];
-      const segments = current.includes(segment) ? current.filter(s => s !== segment) : [...current, segment];
+      const segments = current.some(s => sameSegment(s, segment)) ? current.filter(s => !sameSegment(s, segment)) : [...current, segment];
       return { ...p, segments };
+    }));
+  };
+
+  // Select All / Deselect All in the Telegram Control Block: turn segments on or off for many clients at once.
+  // `ids` limits it to those clients (the listed ones); expired clients are never changed.
+  const setPaidClientsSegments = (ids, segmentsToSet, on) => {
+    const only = new Set(ids);
+    setPaidClients(prev => prev.map(p => {
+      if (!only.has(p.id) || p.status === PAID_STATUS_EXPIRED || isTenureOver(p)) return p;
+      const current = Array.isArray(p.segments) ? p.segments : [];
+      const has = (list, seg) => list.some(s => sameSegment(s, seg));
+      const segments = on
+        ? [...current, ...segmentsToSet.filter(s => !has(current, s))]
+        : current.filter(s => !has(segmentsToSet, s));
+      return segments.length === current.length ? p : { ...p, segments };
     }));
   };
 
@@ -3985,6 +3992,7 @@ export const CRMProvider = ({ children }) => {
       paidClients,
       deletePaidClient,
       togglePaidClientSegment,
+      setPaidClientsSegments,
       // ─── Team Performance Tracking ─────────────────────────────────────
       callStats,
       attendance,
