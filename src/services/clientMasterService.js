@@ -60,3 +60,6 @@ export const unlockClientEditing = (password) => withPassword('/client-master/un
 
 export const saveClientDetails = ({ saleId, leadId, password, changes }) =>
   withPassword('/client-master/details', 'PUT', { saleId: saleId || null, leadId: leadId || null, password, changes });
+
+/** Every client the Client MASTER can show (Super Admin only): the backup before Clear all lead & sales data. */
+export const exportAllClients = () => json('/client-master/export');

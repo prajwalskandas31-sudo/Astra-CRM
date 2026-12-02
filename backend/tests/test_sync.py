@@ -290,7 +290,22 @@ def test_attendance_is_marked_by_the_people_above(crm, tok):
     # Admins mark anyone; the executive sees their own day, but not others'
     assert not push(crm, tok["admin"], "attendance", [attendance("usr-6", "2026-11-16", "Leave")])["rejected"]["attendance"]
     assert ids(pull(crm, tok["exec"], "attendance"), "attendance") == {"usr-3:2026-11-16"}
-    assert not push(crm, tok["tl"], "attendance", deletes=["usr-3:2026-11-16"])["rejected"]["attendance"]
+
+
+def test_marked_attendance_is_locked_except_for_the_super_admin(crm, tok):
+    assert not push(crm, tok["tl"], "attendance", [attendance("usr-3", "2026-11-20", "Present")])["rejected"]["attendance"]
+    # The marker (and an Admin) can no longer change or clear it
+    for who in ("tl", "admin"):
+        assert push(crm, tok[who], "attendance", [attendance("usr-3", "2026-11-20", "Absent")])["rejected"]["attendance"]
+        assert push(crm, tok[who], "attendance", deletes=["usr-3:2026-11-20"])["rejected"]["attendance"]
+    assert crm.store.get("attendance", "usr-3:2026-11-20")["status"] == "Present"
+    # Re-sending the same mark is harmless and keeps who marked it
+    assert not push(crm, tok["admin"], "attendance", [attendance("usr-3", "2026-11-20", "Present")])["rejected"]["attendance"]
+    assert crm.store.get("attendance", "usr-3:2026-11-20")["markedById"] == "usr-10"
+    # The Super Admin overrides
+    assert not push(crm, tok["sa"], "attendance", [attendance("usr-3", "2026-11-20", "Half Day")])["rejected"]["attendance"]
+    assert crm.store.get("attendance", "usr-3:2026-11-20")["status"] == "Half Day"
+    assert not push(crm, tok["sa"], "attendance", deletes=["usr-3:2026-11-20"])["rejected"]["attendance"]
 
 
 def test_paid_clients_reach_whoever_registered_the_sale(crm, tok):

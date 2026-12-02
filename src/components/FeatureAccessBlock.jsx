@@ -46,7 +46,8 @@ import {
   Cloud,
   ShieldAlert,
   MailCheck,
-  PackagePlus
+  PackagePlus,
+  CalendarCheck
 } from 'lucide-react';
 
 const FEATURE_ICONS = {
@@ -62,6 +63,7 @@ const FEATURE_ICONS = {
   dispositions: Layers,
   'team-monitoring': TrendingUp,
   'team-performance': Activity,
+  attendance: CalendarCheck,
   'lead-reassignment': Layers,
   'lead-upload': Upload,
   'lead-upload-bulk': Upload,

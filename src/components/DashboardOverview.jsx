@@ -1,10 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useCRM } from '../context/CRMContext';
-import { buildNavTree } from './Sidebar';
+import { buildNavTree, QUICK_ACCESS_ONLY_PAGES } from './Sidebar';
 import { todayKey, toDateKey } from '../services/serviceTenure';
 import { dashboardScope, leadsOwnedBy } from '../lib/teamScope';
 import {
-  PhoneCall, Users, UserCheck, CalendarClock, CalendarX2, ChevronRight, Activity, Coffee, Target
+  PhoneCall, Users, UserCheck, CalendarClock, CalendarX2, ChevronRight, ChevronDown, Activity, Coffee, Target, Compass
 } from 'lucide-react';
 import '../styles/dashboard.css';
 
@@ -25,7 +25,7 @@ const PERIODS = [
   { id: '30d', label: 'Last 30 days', days: 30 }
 ];
 
-// Blocks offered as Quick Access tiles, in this order (each shown only with Feature Access)
+// Blocks offered in the Quick Access dropdown, in this order (each shown only with Feature Access)
 const QUICK_ACCESS = [
   { id: 'my-workspace', hint: 'Your assigned leads and call outcomes' },
   { id: 'lead-upload', hint: 'Upload Excel sheets and lead reports' },
@@ -36,7 +36,8 @@ const QUICK_ACCESS = [
   { id: 'esign-block', hint: 'e-KYC and e-sign status' },
   { id: 'paid-block', hint: 'Paid clients and service tenure' },
   { id: 'team-monitoring', hint: 'Teams, agents and e-sign progress' },
-  { id: 'team-performance', hint: 'Calls, sales and attendance' },
+  { id: 'team-performance', hint: 'Calls, leads and sales' },
+  { id: 'attendance', hint: 'Mark and review attendance' },
   { id: 'client-master', hint: 'All client records' },
   { id: 'research-reports', hint: 'Published research reports' },
   { id: 'send-welcome-kit', hint: 'Email the client welcome kit' }
@@ -51,6 +52,7 @@ const NAV_ITEMS = (() => {
       (n.subItems || []).forEach(c => map.set(c.id, c));
     }
   });
+  QUICK_ACCESS_ONLY_PAGES.forEach(p => map.set(p.id, p));
   return map;
 })();
 
@@ -82,9 +84,90 @@ const Gauge = ({ value }) => {
   );
 };
 
+/** One Quick Access dropdown: pick a block to open it. Keyboard: arrows / Home / End move, Enter opens, Esc closes. */
+const QuickAccessMenu = ({ items, onOpen }) => {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const wrapRef = useRef(null);
+  const listRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = (e) => { if (!wrapRef.current?.contains(e.target)) setOpen(false); };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
+
+  useEffect(() => {
+    if (open) listRef.current?.querySelectorAll('[role="option"]')[active]?.scrollIntoView({ block: 'nearest' });
+  }, [open, active]);
+
+  const pick = (id) => { setOpen(false); onOpen(id); };
+
+  const onKeyDown = (e) => {
+    if (!open && (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault(); setOpen(true); setActive(0); return;
+    }
+    if (!open) return;
+    const last = items.length - 1;
+    if (e.key === 'Escape') { e.preventDefault(); setOpen(false); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); setActive(i => (i >= last ? 0 : i + 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(i => (i <= 0 ? last : i - 1)); }
+    else if (e.key === 'Home') { e.preventDefault(); setActive(0); }
+    else if (e.key === 'End') { e.preventDefault(); setActive(last); }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(items[active].id); }
+    else if (e.key === 'Tab') setOpen(false);
+  };
+
+  return (
+    <div className="dash-qa" ref={wrapRef}>
+      <button
+        type="button"
+        className={`dash-qa-trigger ${open ? 'is-open' : ''}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls="dash-qa-list"
+        aria-activedescendant={open ? `dash-qa-${items[active]?.id}` : undefined}
+        onClick={() => { setOpen(o => !o); setActive(0); }}
+        onKeyDown={onKeyDown}
+      >
+        <span className="dash-tile-icon"><Compass size={17} /></span>
+        <span className="dash-tile-text">
+          <strong>Go to a block…</strong>
+          <small>{items.length} block{items.length === 1 ? '' : 's'} available</small>
+        </span>
+        <ChevronDown size={16} className="dash-qa-chevron" />
+      </button>
+      {open && (
+        <ul className="dash-qa-list" id="dash-qa-list" role="listbox" aria-label="Quick Access" ref={listRef}>
+          {items.map(({ id, label, hint, icon: Icon }, i) => (
+            <li
+              key={id}
+              id={`dash-qa-${id}`}
+              role="option"
+              aria-selected={i === active}
+              className={`dash-qa-option ${i === active ? 'is-active' : ''}`}
+              onMouseEnter={() => setActive(i)}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => pick(id)}
+            >
+              <span className="dash-tile-icon">{Icon ? <Icon size={16} /> : <Users size={16} />}</span>
+              <span className="dash-tile-text">
+                <strong>{label}</strong>
+                <small>{hint}</small>
+              </span>
+              <ChevronRight size={14} className="dash-tile-arrow" />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+};
+
 /**
  * The top of the CRM Dashboard: lead overview gauge, calls, agent activity, leads by stage and
- * Quick Access tiles. Numbers are scoped by role (own leads / own team / whole company).
+ * the Quick Access dropdown. Numbers are scoped by role (own leads / own team / whole company).
  */
 export const DashboardOverview = ({ onOpenBlock, onPickStage }) => {
   const {
@@ -278,18 +361,7 @@ export const DashboardOverview = ({ onOpenBlock, onPickStage }) => {
           {tiles.length > 0 && onOpenBlock && (
             <div className="dash-quick">
               <h3 className="dash-section-title">Quick Access</h3>
-              <div className="dash-tiles">
-                {tiles.map(({ id, label, hint, icon: Icon }) => (
-                  <button key={id} type="button" className="dash-tile" onClick={() => onOpenBlock(id)}>
-                    <span className="dash-tile-icon">{Icon ? <Icon size={17} /> : <Users size={17} />}</span>
-                    <span className="dash-tile-text">
-                      <strong>{label}</strong>
-                      <small>{hint}</small>
-                    </span>
-                    <ChevronRight size={15} className="dash-tile-arrow" />
-                  </button>
-                ))}
-              </div>
+              <QuickAccessMenu items={tiles} onOpen={onOpenBlock} />
             </div>
           )}
         </div>

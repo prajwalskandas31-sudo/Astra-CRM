@@ -19,7 +19,8 @@ import {
   ShieldCheck,
   FileText,
   CheckCircle2,
-  AlertCircle
+  AlertCircle,
+  Search
 } from 'lucide-react';
 import { lazyNamed } from '../lib/lazyNamed';
 import '../styles/dashboard.css';
@@ -85,6 +86,7 @@ export const MyWorkspace = ({ initialStage = null }) => {
 
   const isSuperAdmin = simulatedRole === 'Super Admin';
   const [adminViewUserFilter, setAdminViewUserFilter] = useState('ALL');
+  const [phoneQuery, setPhoneQuery] = useState('');
 
   // Recomputed only when the leads or the filter change, not on every keystroke in the call form
   const scopedLeads = useMemo(() => leads.filter(l => {
@@ -140,9 +142,12 @@ export const MyWorkspace = ({ initialStage = null }) => {
     return { all, byUser };
   }, [leads, users, isSuperAdmin]);
 
+  // Contact-number search: digits only, so "+91 84949-53754" and "8494953754" both match
+  const phoneQueryDigits = phoneQuery.replace(/\D/g, '');
   const filteredLeads = scopedLeads.filter(l => {
-    if (selectedDispFilter === 'All') return true;
-    return l.disposition === selectedDispFilter;
+    if (selectedDispFilter !== 'All' && l.disposition !== selectedDispFilter) return false;
+    if (phoneQueryDigits && !String(l.phone || '').replace(/\D/g, '').includes(phoneQueryDigits)) return false;
+    return true;
   });
   const leadRows = useShowMore(filteredLeads);
 
@@ -417,10 +422,24 @@ export const MyWorkspace = ({ initialStage = null }) => {
                     : `${users?.find(u => u.id === adminViewUserFilter)?.name || 'User'} (${users?.find(u => u.id === adminViewUserFilter)?.role || 'User'}) • ${scopedLeads.length} assigned ${scopedLeads.length === 1 ? 'lead' : 'leads'}`)
                 : `Your leads • ${scopedLeads.length} assigned ${scopedLeads.length === 1 ? 'lead' : 'leads'}`}
               {selectedDispFilter !== 'All' && ` • showing ${filteredLeads.length} ${selectedDispFilter}`}
+              {phoneQueryDigits && ` • ${filteredLeads.length} matching ${phoneQuery.trim()}`}
             </p>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+
+            <div className="search-input-wrapper" style={{ width: '220px' }}>
+              <Search className="search-icon" size={14} />
+              <input
+                type="search"
+                inputMode="tel"
+                placeholder="Search by contact number..."
+                value={phoneQuery}
+                onChange={(e) => setPhoneQuery(e.target.value)}
+                style={{ paddingLeft: '32px', height: '34px', fontSize: '0.82rem' }}
+                aria-label="Search assigned leads by contact number"
+              />
+            </div>
 
             {isSuperAdmin && (
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -462,7 +481,9 @@ export const MyWorkspace = ({ initialStage = null }) => {
               {filteredLeads.length === 0 ? (
                 <tr>
                   <td colSpan={5} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
-                    {selectedDispFilter === 'All' ? 'No leads assigned yet.' : `No leads with the disposition "${selectedDispFilter}".`}
+                    {phoneQueryDigits
+                      ? `No assigned lead with a contact number matching "${phoneQuery.trim()}".`
+                      : selectedDispFilter === 'All' ? 'No leads assigned yet.' : `No leads with the disposition "${selectedDispFilter}".`}
                   </td>
                 </tr>
               ) : (

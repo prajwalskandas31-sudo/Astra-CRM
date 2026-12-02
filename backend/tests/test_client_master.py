@@ -231,3 +231,35 @@ def test_edit_validates_fields(crm, tok, edit_client):
     assert same.status_code == 400 and "Nothing" in same.json()["detail"]
     assert edit(crm, tok["sa"], {"saleId": "nope", "password": pw, "changes": {"clientName": "X"}}).status_code == 404
     assert edit(crm, tok["exec"], {"saleId": "ed-sale", "password": crm.creds[EXEC], "changes": {"clientName": "X"}}).status_code == 403
+
+
+def test_review_status_follows_the_latest_client_information(crm, tok):
+    from backend import client_master as cm
+    # Latest sale is the approved Old Client renewal
+    assert search(crm, tok["sa"], PAN).json()["status"]["review"]["approved"] is True
+    new = {"id": "x", "clientType": "New Client", "date": "2026-12-01"}
+    assert cm.client_info_review([{**new, "status": "Awaiting Telegram Approval"}])["approved"] is False
+    assert cm.client_info_review([{**new, "status": "Rejected in Telegram Review"}])["approved"] is False
+    assert cm.client_info_review([{**new, "status": "Pending Super Admin Review",
+                                   "telegramReview": {"decision": "Approved", "by": "Ops", "at": "2026-12-01T10:00:00"}}]) \
+        == {"approved": True, "submitted": True, "status": "Pending Super Admin Review", "saleId": "x",
+            "by": "Ops", "at": "2026-12-01T10:00:00"}
+    # Telegram review group off: the Super Admin's approval is the review
+    assert cm.client_info_review([{**new, "status": "Pending Super Admin Review"}])["approved"] is False
+    assert cm.client_info_review([{**new, "status": "E-Signed & Converted"}])["approved"] is True
+    old = {"id": "o", "clientType": "Old Client", "date": "2026-12-01"}
+    assert cm.client_info_review([{**old, "status": "Old Client - Awaiting Approval"}])["approved"] is False
+    assert cm.client_info_review([])["submitted"] is False
+
+
+def test_full_export_is_super_admin_only_and_holds_every_client(crm, tok):
+    assert crm.client.get("/api/client-master/export", headers=bearer(tok["admin"])).status_code == 403
+    assert crm.client.get("/api/client-master/export", headers=bearer(tok["exec"])).status_code == 403
+    res = crm.client.get("/api/client-master/export", headers=bearer(tok["sa"]))
+    assert res.status_code == 200, res.text
+    client = next(c for c in res.json()["clients"] if c["clientKey"] == f"PAN:{PAN}")
+    assert {s["saleId"] for s in client["submissions"]} >= {"cm-sale-1", "cm-sale-2"}
+    assert client["leegality"][0]["documentId"] == "DOC-OLD"
+    assert [i["invoiceNumber"] for i in client["invoices"]] == ["INV/2026-27/0007"]
+    assert set(client["status"]) >= {"review", "kra", "ekyc", "welcomeKit", "service", "expired"}
+    assert "transactionAttachments" not in client["client"]

@@ -274,7 +274,7 @@ const ClientStatusOverview = ({ status, onChanged }) => {
   const { showToast } = useToast();
   const [busy, setBusy] = useState('');
   if (!status) return null;
-  const { kra, ekyc, welcomeKit, service, expired } = status;
+  const { kra, ekyc, welcomeKit, service, expired, review } = status;
   const isSuperAdmin = currentUser?.role === 'Super Admin';
   const ekycSale = sales.find(s => s.id === ekyc.saleId);
 
@@ -309,6 +309,17 @@ const ClientStatusOverview = ({ status, onChanged }) => {
       <Step n={1} title="KRA">
         <StatusPill ok={kra.completed}>{kra.completed ? 'KRA Completed' : 'KRA Not Completed'}</StatusPill>
         {kra.completed && kra.kycStatus && <span style={{ fontSize: '0.72rem', color: NEUTRAL }}>{kra.kycStatus}</span>}
+        {review && (
+          <>
+            <span style={{ fontSize: '0.7rem', fontWeight: 600, color: NEUTRAL, marginTop: '4px' }}>Client Information review</span>
+            <StatusPill ok={review.approved}>{review.approved ? 'Approved' : 'Not Approved'}</StatusPill>
+            {!review.submitted && <span style={{ fontSize: '0.72rem', color: NEUTRAL }}>Not submitted for review</span>}
+            {review.approved && review.by && (
+              <span style={{ fontSize: '0.72rem', color: NEUTRAL }}>by {review.by}{review.at ? ` · ${formatDay(String(review.at).slice(0, 10))}` : ''}</span>
+            )}
+            {review.submitted && !review.approved && review.status && <span style={{ fontSize: '0.72rem', color: NEUTRAL }}>{review.status}</span>}
+          </>
+        )}
       </Step>
 
       <Step n={2} title="eKYC / MITC" action={ekycPending && isSuperAdmin && ekycSale && (

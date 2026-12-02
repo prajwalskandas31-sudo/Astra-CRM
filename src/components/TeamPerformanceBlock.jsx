@@ -13,7 +13,8 @@ import {
   Users,
   User,
   Building2,
-  RotateCcw
+  RotateCcw,
+  Lock
 } from 'lucide-react';
 
 /**
@@ -21,8 +22,8 @@ import {
  *  - Executive: their own calls, leads by data set & disposition, net sales and paid clients
  *  - Team Leader / Manager: the same, added up over the executives under them, plus one row per executive
  *  - Admin: every team side by side, with a team or executive to drill into
- *  - Super Admin: the whole company, every team, and company-wide attendance for the day
- * Anyone with people reporting to them (directly or further down) marks those people's attendance here.
+ *  - Super Admin: the whole company and every team
+ * Attendance is marked on its own page (AttendanceBlock below), opened from the CRM Dashboard's Quick Access.
  *
  * Sources: calls = callStats (one count per user per day, kept when a call outcome is saved);
  * net sales = Net Sales on the Client Information page, by Payment Date (rejected sales left out);
@@ -369,7 +370,10 @@ const TeamComparison = ({ teams, sumStats, onOpen }) => (
 
 /* ─── Attendance marking ───────────────────────────────────────────────── */
 
-const AttendancePanel = ({ people, attendanceIndex, markAttendance, title, subtitle }) => {
+// What anyone but the Super Admin sees on changing a marked entry (the server says the same: backend/sync.py)
+export const ATTENDANCE_LOCKED_MESSAGE = 'Contact Super Admin.';
+
+const AttendancePanel = ({ people, attendanceIndex, markAttendance, title, subtitle, canOverride }) => {
   const { showToast } = useToast();
   const [date, setDate] = useState(todayKey());
   const [filter, setFilter] = useState('');
@@ -379,8 +383,13 @@ const AttendancePanel = ({ people, attendanceIndex, markAttendance, title, subti
   const unmarked = people.filter(p => !recordFor(p.id));
   const counts = ATTENDANCE.map(a => ({ ...a, n: people.filter(p => recordFor(p.id)?.status === a.status).length }));
 
+  // A marked entry is locked: only the Super Admin may change or clear it
   const mark = (person, status) => {
     const current = recordFor(person.id)?.status;
+    if (current && !canOverride) {
+      showToast(ATTENDANCE_LOCKED_MESSAGE, 'error');
+      return;
+    }
     markAttendance(person.id, date, current === status ? null : status);
   };
 
@@ -440,6 +449,7 @@ const AttendancePanel = ({ people, attendanceIndex, markAttendance, title, subti
             <tbody>
               {visible.map(p => {
                 const rec = recordFor(p.id);
+                const locked = !!rec && !canOverride;
                 return (
                   <tr key={p.id}>
                     <td>
@@ -456,7 +466,7 @@ const AttendancePanel = ({ people, attendanceIndex, markAttendance, title, subti
                               key={a.status}
                               type="button"
                               aria-pressed={active}
-                              title={active ? `Clear ${a.status}` : `Mark ${a.status}`}
+                              title={locked ? `Marked ${rec.status}. ${ATTENDANCE_LOCKED_MESSAGE}` : active ? `Clear ${a.status}` : `Mark ${a.status}`}
                               onClick={() => mark(p, a.status)}
                               style={{
                                 ...(active
@@ -466,7 +476,8 @@ const AttendancePanel = ({ people, attendanceIndex, markAttendance, title, subti
                                 padding: '4px 12px',
                                 fontSize: '0.76rem',
                                 fontWeight: active ? 700 : 500,
-                                cursor: 'pointer'
+                                cursor: locked ? 'not-allowed' : 'pointer',
+                                opacity: locked && !active ? 0.55 : 1
                               }}
                             >
                               {a.status}
@@ -475,7 +486,12 @@ const AttendancePanel = ({ people, attendanceIndex, markAttendance, title, subti
                         })}
                       </div>
                     </td>
-                    <td style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{rec ? rec.markedByName || '—' : '—'}</td>
+                    <td style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                        {locked && <Lock size={11} aria-label="Locked" />}
+                        {rec ? rec.markedByName || '—' : '—'}
+                      </span>
+                    </td>
                   </tr>
                 );
               })}
@@ -494,14 +510,13 @@ const SECTION_TITLES = {
   teams: 'Teams',
   executives: 'All Executives',
   leads: 'Leads by Data Set & Disposition',
-  calls: 'Calls by Outcome',
-  attendance: 'Attendance'
+  calls: 'Calls by Outcome'
 };
 
 export const TeamPerformanceBlock = ({ section = null }) => {
   const {
     users = [], leads = [], sales = [], paidClients = [], dispositions = [],
-    callStats = [], attendance = [], markAttendance, currentUser, simulatedRole
+    callStats = [], attendance = [], currentUser, simulatedRole
   } = useCRM();
 
   const today = todayKey();
@@ -610,11 +625,6 @@ export const TeamPerformanceBlock = ({ section = null }) => {
     </div>
   );
 
-  const attendancePeople = useMemo(() => {
-    const people = isSuperAdmin ? activeUsers.filter(u => u.id !== me?.id) : below;
-    return [...people].sort((a, b) => a.name.localeCompare(b.name));
-  }, [isSuperAdmin, activeUsers, below, me?.id]);
-
   // Opened from a sidebar sub-block button: show just that sub-block (null shows everything)
   const showing = (key) => !SECTION_TITLES[section] || section === key;
   const onlySection = SECTION_TITLES[section] ? section : null;
@@ -622,18 +632,6 @@ export const TeamPerformanceBlock = ({ section = null }) => {
     <Section title={SECTION_TITLES[onlySection]}>
       <Empty>{text}</Empty>
     </Section>
-  );
-
-  const attendancePanel = attendancePeople.length > 0 && typeof markAttendance === 'function' && (
-    <AttendancePanel
-      people={attendancePeople}
-      attendanceIndex={attendanceIndex}
-      markAttendance={markAttendance}
-      title={isSuperAdmin ? 'Attendance: Everyone' : 'Attendance: Your Team'}
-      subtitle={isSuperAdmin
-        ? 'Mark attendance for anyone in the company. Click a marked status again to clear it.'
-        : 'Mark attendance for everyone who reports to you, directly or through their Team Leader. Click a marked status again to clear it.'}
-    />
   );
 
   /* Executive ─────────────────────────────────────────────────────────── */
@@ -653,9 +651,7 @@ export const TeamPerformanceBlock = ({ section = null }) => {
         {!onlySection && kpis(mine, 'You')}
         {showing('calls') && <CallsByOutcome stats={mine} />}
         {showing('leads') && <DataSetTable leads={leads} ownerIds={ownIds} dispositions={dispositions} />}
-        {showing('attendance') && attendancePanel}
         {(onlySection === 'teams' || onlySection === 'executives') && notHere('Teams and executives are shown to Team Leaders, Managers, Admins and Super Admins. Your own numbers are under Calls by Outcome and Leads by Data Set & Disposition.')}
-        {onlySection === 'attendance' && !attendancePanel && notHere('Nobody reports to you, so there is no attendance to mark here. Your own attendance for today is shown above.')}
       </div>
     );
   }
@@ -673,9 +669,7 @@ export const TeamPerformanceBlock = ({ section = null }) => {
         {showing('executives') && <PeopleTable title="Executives" subtitle="Each executive's numbers for the period." people={members} statsFor={statsFor} singleDay={singleDay} />}
         {showing('leads') && <DataSetTable leads={leads} ownerIds={new Set(ids)} dispositions={dispositions} />}
         {showing('calls') && <CallsByOutcome stats={totals} />}
-        {showing('attendance') && attendancePanel}
         {onlySection === 'teams' && notHere("The team comparison is shown to Admins and Super Admins. Your team's executives are under All Executives.")}
-        {onlySection === 'attendance' && !attendancePanel && notHere('Nobody is assigned to you yet, so there is no attendance to mark.')}
       </div>
     );
   }
@@ -687,7 +681,6 @@ export const TeamPerformanceBlock = ({ section = null }) => {
   const scopeIds = scopeMembers.map(m => m.id);
   const scopeTotals = sumStats(scopeIds);
   const scopeName = selectedTeam ? selectedTeam.label : selectedUser ? selectedUser.name : (isSuperAdmin ? 'Whole company' : 'All teams');
-  const todaysAttendance = ATTENDANCE.map(a => ({ ...a, n: attendancePeople.filter(u => attendanceIndex.get(`${u.id}:${today}`)?.status === a.status).length }));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -720,19 +713,6 @@ export const TeamPerformanceBlock = ({ section = null }) => {
       </Header>
       {dateBar}
       {!onlySection && kpis(scopeTotals, scopeName)}
-      {isSuperAdmin && scope === 'all' && showing('attendance') && (
-        <div className="directory-card" style={{ padding: '14px 18px', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <span style={{ fontWeight: 600, fontSize: '0.85rem', color: 'var(--text-secondary)', display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
-            <CalendarCheck size={15} /> Attendance today, company-wide
-          </span>
-          {todaysAttendance.map(a => (
-            <span key={a.status} className="badge" style={{ ...toneStyle(a.tone), fontSize: '0.76rem', fontWeight: 600 }}>{a.status}: {a.n}</span>
-          ))}
-          <span className="badge" style={{ fontSize: '0.76rem', fontWeight: 600, color: 'var(--text-muted)', border: '1px solid var(--border-subtle)' }}>
-            Not marked: {attendancePeople.length - todaysAttendance.reduce((n, a) => n + a.n, 0)}
-          </span>
-        </div>
-      )}
       {/* Opened on its own, Teams stays visible after "View team" so the chosen team's executives show below it */}
       {(scope === 'all' || onlySection === 'teams') && showing('teams') && <TeamComparison teams={teams} sumStats={sumStats} onOpen={setScope} />}
       {!selectedUser && (showing('executives') || (onlySection === 'teams' && selectedTeam)) && (
@@ -747,8 +727,82 @@ export const TeamPerformanceBlock = ({ section = null }) => {
       {onlySection === 'executives' && selectedUser && notHere(`${selectedUser.name} is selected. Pick a team or "${isSuperAdmin ? 'Whole company' : 'All teams'}" under Show to list executives.`)}
       {showing('leads') && <DataSetTable leads={leads} ownerIds={new Set(scopeIds)} dispositions={dispositions} />}
       {showing('calls') && <CallsByOutcome stats={scopeTotals} />}
-      {showing('attendance') && attendancePanel}
-      {onlySection === 'attendance' && !attendancePanel && notHere('There is nobody to mark attendance for yet.')}
+    </div>
+  );
+};
+
+/* ─── Attendance (its own page, opened from the CRM Dashboard's Quick Access) ─── */
+
+/**
+ * Anyone with people reporting to them (directly or further down) marks those people's attendance; the Super
+ * Admin marks anyone. A marked entry is locked: only the Super Admin may change or clear it ("Contact Super Admin."
+ * for everyone else, enforced again by the server in backend/sync.py).
+ */
+export const AttendanceBlock = () => {
+  const { users = [], attendance = [], markAttendance, currentUser, simulatedRole } = useCRM();
+  const today = todayKey();
+  const role = simulatedRole || currentUser?.role || 'Executive';
+  const isSuperAdmin = role === 'Super Admin';
+
+  const activeUsers = useMemo(() => users.filter(u => norm(u.status) !== 'inactive'), [users]);
+  const descendantsOf = useMemo(() => buildDescendants(activeUsers), [activeUsers]);
+  const me = useMemo(() => users.find(u => u.id === currentUser?.id) || currentUser, [users, currentUser]);
+  const attendanceIndex = useMemo(() => new Map(attendance.map(a => [a.id, a])), [attendance]);
+
+  const people = useMemo(() => {
+    const list = isSuperAdmin ? activeUsers.filter(u => u.id !== me?.id) : descendantsOf(me);
+    return [...list].sort((a, b) => a.name.localeCompare(b.name));
+  }, [isSuperAdmin, activeUsers, descendantsOf, me]);
+
+  const myAttendance = me ? attendanceIndex.get(`${me.id}:${today}`) : null;
+  const todays = ATTENDANCE.map(a => ({ ...a, n: people.filter(u => attendanceIndex.get(`${u.id}:${today}`)?.status === a.status).length }));
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+      <Header
+        icon={CalendarCheck}
+        title="Attendance"
+        text={isSuperAdmin
+          ? 'Mark attendance for anyone in the company. You can change or clear any marked entry.'
+          : 'Mark attendance for everyone who reports to you. Once marked, an entry is locked; only the Super Admin can change it.'}
+      >
+        {!isSuperAdmin && (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+            <CalendarCheck size={15} /> Your attendance today: <AttendanceBadge status={myAttendance?.status} />
+          </span>
+        )}
+      </Header>
+
+      {isSuperAdmin && (
+        <div className="directory-card" style={{ padding: '14px 18px', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <span style={{ fontWeight: 600, fontSize: '0.85rem', color: 'var(--text-secondary)', display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
+            <CalendarCheck size={15} /> Attendance today, company-wide
+          </span>
+          {todays.map(a => (
+            <span key={a.status} className="badge" style={{ ...toneStyle(a.tone), fontSize: '0.76rem', fontWeight: 600 }}>{a.status}: {a.n}</span>
+          ))}
+          <span className="badge" style={{ fontSize: '0.76rem', fontWeight: 600, color: 'var(--text-muted)', border: '1px solid var(--border-subtle)' }}>
+            Not marked: {people.length - todays.reduce((n, a) => n + a.n, 0)}
+          </span>
+        </div>
+      )}
+
+      {people.length > 0 && typeof markAttendance === 'function' ? (
+        <AttendancePanel
+          people={people}
+          attendanceIndex={attendanceIndex}
+          markAttendance={markAttendance}
+          canOverride={isSuperAdmin}
+          title={isSuperAdmin ? 'Attendance: Everyone' : 'Attendance: Your Team'}
+          subtitle={isSuperAdmin
+            ? 'Mark attendance for anyone in the company. Click a marked status again to clear it.'
+            : `Mark attendance for everyone who reports to you, directly or through their Team Leader. A marked entry is locked: ${ATTENDANCE_LOCKED_MESSAGE}`}
+        />
+      ) : (
+        <Section title="Attendance">
+          <Empty>Nobody reports to you, so there is no attendance to mark here. Your own attendance for today is shown above.</Empty>
+        </Section>
+      )}
     </div>
   );
 };
