@@ -29,12 +29,13 @@ try:
     from backend import store
     from backend.auth import get_current_user
     from backend.broadcasts import _load_env
-    from backend import client_info_telegram
+    from backend import client_info_telegram, client_lock
 except ImportError:
     import store
     from auth import get_current_user
     from broadcasts import _load_env
     import client_info_telegram
+    import client_lock
 
 
 AWAITING_STATUS = "Awaiting Telegram Approval"
@@ -325,8 +326,11 @@ def decide(sale_id: str, approve: bool, by: str) -> tuple:
             text = (f"Client Information approved in the Telegram review group by {by}. Sent to the Sale Approval queue."
                     if approve else
                     f"Client Information rejected in the Telegram review group by {by}. Correct the details and send it to review again.")
-            store.put("leads", lead["id"], {**lead, "history": [*(lead.get("history") or []),
-                                                                {"date": now.strftime("%Y-%m-%d"), "text": text}]})
+            lead = {**lead, "history": [*(lead.get("history") or []), {"date": now.strftime("%Y-%m-%d"), "text": text}]}
+            # A rejection unlocks the Client Information page and the Post-Call Action (client_lock.py)
+            if not approve:
+                lead.update(disposition=client_lock.REJECTED_DISPOSITION, dispositionScheduledAt=None)
+            store.put("leads", lead["id"], lead)
 
         amount = sale.get("amount") or _money(sale.get("grossSales"))
         if approve:

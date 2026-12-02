@@ -29,10 +29,12 @@ try:
     from backend import store
     from backend.auth import require_roles
     from backend.signatures import stored_primary_signature
+    from backend import client_lock
 except ImportError:
     import store
     from auth import require_roles
     from signatures import stored_primary_signature
+    import client_lock
 
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -482,8 +484,13 @@ def _reject_substituted_signer(data, invitee, settings, profile_id):
 
 @router.post("/esign/dispatch")
 def dispatch_esign(req: ESignDispatchRequest, current_user: dict = Depends(require_roles(["Super Admin"]))):
-    if is_old_client_sale(store.get("sales", req.saleId) or {}):
+    sale = store.get("sales", req.saleId) or {}
+    if is_old_client_sale(sale):
         raise HTTPException(status_code=409, detail=OLD_CLIENT_ESIGN_BLOCKED)
+    # Already in the Paid block with a running service: no second e-Sign until the tenure ends
+    blocked = client_lock.esign_error({**sale, "id": req.saleId}) if sale else None
+    if blocked:
+        raise HTTPException(status_code=409, detail=blocked)
     settings = _settings()
     tmap = _template_map()
 

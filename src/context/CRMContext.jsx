@@ -12,6 +12,7 @@ import { getPrimarySignatory, pullSignaturesFromServer } from '../services/digit
 import { buildPaidClient, defaultSegmentsForService, disableTelegram, isTenureOver, todayKey, PAID_STATUS_EXPIRED } from '../services/serviceTenure';
 import { API_BASE_URL, isBackendEnabled, isBackendAuthoritative, readErrorDetail } from '../services/backendConfig';
 import { useServerSync } from '../services/serverSync';
+import { eSignBlockReason, REJECTED_DISPOSITION } from '../lib/clientInfoLock';
 
 // Which crm_* keys this browser held before the app wrote anything (the server import needs to know
 // whether local data is real or just defaults saved on first render).
@@ -2869,6 +2870,17 @@ export const CRMProvider = ({ children }) => {
     } catch (err) {}
 
     setSales(prev => prev.map(s => s.id === saleId ? { ...s, status: 'Rejected by Super Admin', stage: 'Rejected' } : s));
+    // Same as a Telegram rejection: the lead says so, and its Client Information page and Post-Call Action unlock
+    const rejectedSale = sales.find(s => s.id === saleId);
+    if (rejectedSale?.leadId) {
+      const todayStr = new Date().toISOString().split('T')[0];
+      setLeads(prev => prev.map(l => l.id === rejectedSale.leadId ? {
+        ...l,
+        disposition: REJECTED_DISPOSITION,
+        dispositionScheduledAt: null,
+        history: [...(l.history || []), { date: todayStr, text: `Client Information rejected by ${currentUser?.name || 'Super Admin'} in Sale Approvals. Correct the details and send it to review again.` }]
+      } : l));
+    }
   };
 
   // ─── Services Master CRUD ──────────────────────────────────────────────
@@ -3267,6 +3279,9 @@ export const CRMProvider = ({ children }) => {
     if ((sale.clientType || sale.fullClientInfo?.clientType || sale.clientInfo?.clientType) === OLD_CLIENT) {
       throw new Error('E-Sign is blocked for an Old Client: their details are already in the CRM. Only the invoice is emailed once approved.');
     }
+    // Already in the Paid block with a running service: no second e-Sign until the tenure ends
+    const paidBlock = eSignBlockReason(sale, sales, paidClients);
+    if (paidBlock) throw new Error(paidBlock);
     // One Leegality document per sale: re-sending would create a duplicate document and spend another credit
     const canResend = ['Rejected by Client', 'Invitation Expired'].includes(sale.eSignStatus);
     if (isRealLeegalityDispatch(sale) && !canResend) {

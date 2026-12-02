@@ -6,6 +6,7 @@ import { SubscriptionHistoryPanel } from './SubscriptionHistoryPanel';
 import { useToast } from './ToastNotification';
 import { isBackendAuthoritative, verifyPasswordWithServer } from '../services/backendConfig';
 import { postClientInfoToTelegram } from '../services/clientInfoTelegramService';
+import { clientInfoLock } from '../lib/clientInfoLock';
 import { PaymentModesSection, emptyPaymentModes, validatePaymentModes, paymentModesPayload, paymentModesFromSaved, grossFromPaymentModes } from './PaymentModesSection';
 import { EmployeeSharingSection, emptySharing, validateSharing, sharingPayload, SHARING_PERCENT, SHARING_FIXED } from './EmployeeSharingSection';
 import { checkPanExists, normalizePan, PAN_PATTERN, panDuplicateMessage, PAN_BLOCKED_MESSAGE, checkTxnExists, normalizeTxn, TXN_DUPLICATE_MESSAGE, fetchPanDetails } from '../services/panCheck';
@@ -140,6 +141,9 @@ export const ClientInformationModal = ({
   const [fieldErrors, setFieldErrors] = useState({});
   const [phone2Error, setPhone2Error] = useState('');
   const [panError, setPanError] = useState('');
+  // Send to Review is disabled from the click until the submission is done (one-time submission)
+  const [sending, setSending] = useState(false);
+  useEffect(() => { setSending(false); }, [lead?.id, isOpen]);
   const [panChecking, setPanChecking] = useState(false);
   const panCheckSeq = useRef(0);
   // Transaction / UTR numbers already on another client's record (index -> message)
@@ -354,6 +358,13 @@ export const ClientInformationModal = ({
   // New Client with a PAN already on file: everything except the PAN and Client Type is locked
   const panBlocked = formData.clientType !== OLD_CLIENT && !!panError;
 
+  // One-time submission (src/lib/clientInfoLock.js, enforced again by the server): pending review locks the
+  // whole page; approved / already in the Paid block locks only the New Client type (Old Client stays usable)
+  const submitLock = clientInfoLock(lead, sales, paidClients);
+  const reviewLocked = submitLock.kind === 'review';
+  const formLocked = reviewLocked || (!!submitLock.kind && formData.clientType !== OLD_CLIENT);
+  const sendBlocked = panBlocked || formLocked || sending;
+
   if (!isOpen) return null;
 
   const handleChange = (field, value) => {
@@ -522,9 +533,24 @@ export const ClientInformationModal = ({
     }
   };
 
-  // Send to Review Validation & Submission
+  // Send to Review: disabled the moment it is clicked, and for good once the submission went through
   const handleSendToReview = async (e) => {
     e.preventDefault();
+    if (sending) return;
+    if (formLocked) {
+      showToast(submitLock.message, 'error');
+      return;
+    }
+    setSending(true);
+    try {
+      await sendToReview();
+    } finally {
+      setSending(false);
+    }
+  };
+
+  // Send to Review Validation & Submission
+  const sendToReview = async () => {
 
     const errors = {};
 
@@ -844,13 +870,15 @@ export const ClientInformationModal = ({
                       type="button"
                       role="radio"
                       aria-checked={active}
+                      disabled={reviewLocked || (type === NEW_CLIENT && !!submitLock.kind && !active)}
                       onClick={() => handleChange('clientType', type)}
                       style={{
                         padding: '7px 16px',
                         fontSize: '0.82rem',
                         fontWeight: 600,
                         border: 'none',
-                        cursor: 'pointer',
+                        cursor: reviewLocked || (type === NEW_CLIENT && submitLock.kind) ? 'not-allowed' : 'pointer',
+                        opacity: !active && (reviewLocked || (type === NEW_CLIENT && submitLock.kind)) ? 0.5 : 1,
                         background: active ? (type === OLD_CLIENT ? '#d97706' : '#4f46e5') : 'transparent',
                         color: active ? '#ffffff' : 'var(--text-secondary)'
                       }}
@@ -865,7 +893,12 @@ export const ClientInformationModal = ({
                   ? 'No e-KYC and no Welcome Kit. Sent to the Telegram group for approval; once approved, only the invoice is emailed to the client.'
                   : 'Goes to Super Admin review, then e-KYC & E-Sign and the Welcome Kit.'}
               </span>
-              {formData.clientType === NEW_CLIENT && subscriptionHistory.length > 0 && (
+              {submitLock.kind && (reviewLocked || formData.clientType === NEW_CLIENT) && (
+                <span role="alert" style={{ flexBasis: '100%', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.78rem', fontWeight: 600, color: '#ef4444' }}>
+                  <Lock size={12} /> {submitLock.message}
+                </span>
+              )}
+              {formData.clientType === NEW_CLIENT && subscriptionHistory.length > 0 && !submitLock.kind && (
                 <span style={{ flexBasis: '100%', fontSize: '0.76rem', color: '#f59e0b' }}>
                   This client already has {subscriptionHistory.length} service{subscriptionHistory.length === 1 ? '' : 's'} on record
                   {activeSubs.length ? `, active until ${formatDay(activeSubs[0].endDate)}` : ''}. Choose Old Client to see the history.
@@ -905,6 +938,7 @@ export const ClientInformationModal = ({
                     type="text"
                     value={formData.panNumber}
                     onChange={(e) => handleChange('panNumber', e.target.value.toUpperCase())}
+                    disabled={formLocked}
                     placeholder="e.g. ABCDE1234F"
                     maxLength={10}
                     className={fieldErrors.panNumber || panError ? 'client-form-input-error' : ''}
@@ -933,7 +967,7 @@ export const ClientInformationModal = ({
                   )}
                 </div>
 
-                <fieldset disabled={panBlocked} style={{ display: 'contents', border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+                <fieldset disabled={panBlocked || formLocked} style={{ display: 'contents', border: 0, margin: 0, padding: 0, minWidth: 0 }}>
                 {/* 2. Client Category (Individual / Non-Individual) */}
                 <div className="form-group" style={{ margin: 0 }}>
                   <label style={{ fontSize: '0.78rem', fontWeight: 600, marginBottom: '5px' }}>
@@ -1091,7 +1125,7 @@ export const ClientInformationModal = ({
             </div>
 
             {/* Sections 2 to 4 are locked while a New Client's PAN is already on file */}
-            <fieldset disabled={panBlocked} style={{ display: 'contents', border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+            <fieldset disabled={panBlocked || formLocked} style={{ display: 'contents', border: 0, margin: 0, padding: 0, minWidth: 0 }}>
             {/* ─── SECTION 2: Contact Details & Lead Matching ─── */}
             <div style={{
               background: 'var(--bg-input)',
@@ -1706,11 +1740,11 @@ export const ClientInformationModal = ({
               <button 
                 type="submit" 
                 className="btn-primary" 
-                disabled={panBlocked}
-                title={panBlocked ? PAN_BLOCKED_MESSAGE : undefined}
+                disabled={sendBlocked}
+                title={formLocked ? submitLock.message : panBlocked ? PAN_BLOCKED_MESSAGE : undefined}
                 style={{
-                  opacity: panBlocked ? 0.5 : 1,
-                  cursor: panBlocked ? 'not-allowed' : 'pointer',
+                  opacity: sendBlocked ? 0.5 : 1,
+                  cursor: sendBlocked ? 'not-allowed' : 'pointer',
                   padding: '8px 22px', 
                   fontSize: '0.86rem', 
                   fontWeight: 600, 
@@ -1721,7 +1755,7 @@ export const ClientInformationModal = ({
                   gap: '6px'
                 }}
               >
-                <Send size={15} /> {formData.clientType === OLD_CLIENT ? 'Send to Telegram Review' : 'Send to Review'}
+                <Send size={15} /> {sending ? 'Sending…' : formData.clientType === OLD_CLIENT ? 'Send to Telegram Review' : 'Send to Review'}
               </button>
             </div>
           </div>

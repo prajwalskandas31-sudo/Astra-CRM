@@ -20,12 +20,13 @@ try:
     from backend import store
     from backend.auth import get_current_user, is_admin, role_rank, explicitly_granted
     from backend.broadcasts import DELETED_PAID, forget_paid_client
-    from backend import sale_review
+    from backend import sale_review, client_lock
 except ImportError:
     import store
     from auth import get_current_user, is_admin, role_rank, explicitly_granted
     from broadcasts import DELETED_PAID, forget_paid_client
     import sale_review
+    import client_lock
 
 
 router = APIRouter(prefix="/api/sync", tags=["sync"])
@@ -114,6 +115,9 @@ def _sale_check(user: dict, old: Optional[dict], new: Optional[dict]) -> Optiona
     if user["role"] == "Super Admin":
         return None
     if new is None:
+        # One-time submission: a New Client sale waiting for its review cannot be withdrawn or replaced
+        if old.get("status") in client_lock.REVIEW_PENDING and client_lock.is_new_client(old):
+            return client_lock.LOCKED_REVIEW
         return None if _open_sale(old) else "Only a Super Admin can delete a sale that is under way."
     if old is None:
         if new.get("status") not in NEW_SALE_STATUSES or new.get("stage") not in NEW_SALE_STAGES:
@@ -121,7 +125,7 @@ def _sale_check(user: dict, old: Optional[dict], new: Optional[dict]) -> Optiona
         # While the Telegram review group is on, it decides what reaches the Super Admin queue
         if sale_review.enabled() and new.get("status") != sale_review.AWAITING_STATUS:
             return "New sales must first be approved in the Telegram review group."
-        return None
+        return client_lock.submission_error(new)
     if not _open_sale(old):
         return "This sale is under review or approved; only a Super Admin can change it."
     if new.get("status") != old.get("status") or new.get("stage") != old.get("stage"):
@@ -417,6 +421,7 @@ def _login_disclaimer_check(user: dict, old: Optional[dict], new: Optional[dict]
 
 POLICIES: Dict[str, Policy] = {
     "leads": Policy(read=SCOPED, write=SCOPED, owner=_lead_owner, delete_min_rank=role_rank("Team Leader"),
+                    check=client_lock.lead_disposition_error,
                     features=("lead-reassignment", "lead-summary")),
     "sales": Policy(read=SCOPED, write=SCOPED, check=_sale_check, on_write=sale_review.on_sale_write,
                     owner=lambda s: s.get("submittedByUserId") or s.get("employeeId"), features=("sale-approvals",)),

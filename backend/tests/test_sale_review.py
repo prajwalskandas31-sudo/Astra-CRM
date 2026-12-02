@@ -50,7 +50,7 @@ def sale(sale_id, status=AWAITING, stage=AWAITING):
             "transactionNumbers": ["UTR123"], "grossSales": "118000", "netSales": "100000.00", "gst": "18000.00"}
     return {"id": sale_id, "date": "2026-11-16", "clientName": "Ravi <Kumar>", "contactPerson": "Ravi <Kumar>",
             "amount": "₹1,18,000", "grossSales": "118000", "employeeName": "AJAY", "submittedByUserId": EXEC_ID,
-            "leadId": "lead-sr-1", "status": status, "stage": stage, "fullClientInfo": info,
+            "leadId": f"lead-{sale_id}", "status": status, "stage": stage, "fullClientInfo": info,
             "transactionAttachments": [{"name": "proof.png", "type": "image/png", "dataUrl": PNG}]}
 
 
