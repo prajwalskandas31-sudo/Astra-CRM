@@ -4,6 +4,7 @@ import { useToast } from './ToastNotification';
 import { SERVICE_TENURES, normalizeTenure } from './ClientInformationModal';
 import {
   getTenureProgress,
+  getAgreementProgress,
   isTenureOver,
   todayKey,
   EXPIRING_SOON_DAYS,
@@ -79,6 +80,29 @@ const TenureCell = ({ record, status, today }) => {
         {status === PAID_STATUS_EXPIRED
           ? `Ended ${formatDate(record.serviceEndDate)}`
           : `${progress.left} day${progress.left === 1 ? '' : 's'} left · day ${progress.used} of ${progress.total}`}
+      </span>
+    </div>
+  );
+};
+
+const AGREEMENT_TONE = { valid: 'success', expiring: 'warning', expired: 'danger' };
+
+// Same look as Tenure Tracking: the agreement runs for one year from the e-Sign date
+const AgreementCell = ({ record, today }) => {
+  const agreement = getAgreementProgress(record, today);
+  if (!agreement) {
+    return <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>No e-Sign date</span>;
+  }
+  const tone = AGREEMENT_TONE[agreement.state];
+  return (
+    <div className="paid-tenure" title={`Agreement signed ${formatDate(agreement.signed)}, valid until ${formatDate(agreement.expiry)}`}>
+      <div className="paid-tenure-bar" role="progressbar" aria-label="Agreement validity used" aria-valuenow={agreement.percent} aria-valuemin={0} aria-valuemax={100}>
+        <span style={{ width: `${agreement.percent}%`, background: `var(--status-${tone})` }} />
+      </div>
+      <span className="paid-tenure-label">
+        {agreement.expired
+          ? `Expired ${formatDate(agreement.expiry)}`
+          : `Expires ${formatDate(agreement.expiry)} · ${agreement.left} day${agreement.left === 1 ? '' : 's'} left`}
       </span>
     </div>
   );
@@ -276,6 +300,7 @@ export const PaidBlock = () => {
                         <th>Start (E-Signed)</th>
                         <th>Ends</th>
                         <th>Tenure Tracking</th>
+                        <th>Agreement Expiry</th>
                         <th>Status</th>
                         <th>Registered By</th>
                         {isSuperAdmin && <th aria-label="Actions" />}
@@ -300,6 +325,7 @@ export const PaidBlock = () => {
                           <td style={{ fontSize: '0.8rem', whiteSpace: 'nowrap' }}>{formatDate(p.serviceStartDate)}</td>
                           <td style={{ fontSize: '0.8rem', whiteSpace: 'nowrap' }}>{formatDate(p.serviceEndDate)}</td>
                           <td><TenureCell record={p} status={p.displayStatus} today={today} /></td>
+                          <td><AgreementCell record={p} today={today} /></td>
                           <td><StatusBadge status={p.displayStatus} /></td>
                           <td style={{ fontSize: '0.8rem' }}>{p.submittedBy || '—'}</td>
                           {isSuperAdmin && (

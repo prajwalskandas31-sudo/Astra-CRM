@@ -4,7 +4,7 @@ import { ToastProvider, useToast } from './components/ToastNotification';
 import { ConfirmDialogHost } from './components/ConfirmDialog';
 import { LoginDisclaimerModal } from './components/LoginDisclaimerModal';
 import { Navbar } from './components/Navbar';
-import { Sidebar, ALL_TAB_IDS, buildNavTree } from './components/Sidebar';
+import { Sidebar, ALL_TAB_IDS, buildNavTree, QUICK_ACCESS_ONLY_PAGES } from './components/Sidebar';
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -54,6 +54,7 @@ const LeadUploadModule = lazyNamed(() => import('./components/LeadUploadModule')
 const LeadSummarySuperAdmin = lazyNamed(() => import('./components/LeadSummarySuperAdmin'), 'LeadSummarySuperAdmin');
 const TeamMonitoring = lazyNamed(() => import('./components/TeamMonitoring'), 'TeamMonitoring');
 const TeamPerformanceBlock = lazyNamed(() => import('./components/TeamPerformanceBlock'), 'TeamPerformanceBlock');
+const AttendanceBlock = lazyNamed(() => import('./components/TeamPerformanceBlock'), 'AttendanceBlock');
 const SaleApprovalWorkflow = lazyNamed(() => import('./components/SaleApprovalWorkflow'), 'SaleApprovalWorkflow');
 const LeadReassignmentView = lazyNamed(() => import('./components/LeadReassignmentView'), 'LeadReassignmentView');
 const SystemSettings = lazyNamed(() => import('./components/SystemSettings'), 'SystemSettings');
@@ -93,6 +94,7 @@ const ScreenLoading = () => (
 const TAB_TITLES = Object.fromEntries(
   buildNavTree()
     .flatMap(n => (n.children ? n.children : [n, ...(n.subItems || [])]))
+    .concat(QUICK_ACCESS_ONLY_PAGES)
     .filter(n => n.id)
     .map(n => [n.id, n.label])
 );
@@ -101,6 +103,8 @@ const TAB_TITLES = Object.fromEntries(
 const readHash = () => {
   try {
     const [tab, section] = window.location.hash.replace(/^#/, '').split('/').map(decodeURIComponent);
+    // Attendance used to be a sub-block of Team Performance Tracking; old links open its own page
+    if (tab === 'team-performance' && section === 'attendance') return { tab: 'attendance', section: null };
     return ALL_TAB_IDS.includes(tab) ? { tab, section: section || null } : null;
   } catch {
     return null;
@@ -265,6 +269,8 @@ const AppContent = () => {
         return <TeamMonitoring />;
       case 'team-performance':
         return <TeamPerformanceBlock section={activeSection} />;
+      case 'attendance':
+        return <AttendanceBlock />;
       case 'sale-approvals':
         return <SaleApprovalWorkflow />;
       case 'esign-block':

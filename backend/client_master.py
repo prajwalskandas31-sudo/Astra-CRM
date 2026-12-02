@@ -219,6 +219,29 @@ OLD_CLIENT = "Old Client"
 DEAD_SALE = ("Rejected", "Declined")
 
 
+# Statuses of a new-client sale that has not (yet) passed the review of its Client Information.
+# With the Telegram review group off there is no group step, so the Super Admin's approval counts.
+NOT_REVIEWED = ("Awaiting Telegram Approval", "Rejected in Telegram Review", "Pending Super Admin Review",
+                "Pending Super Admin Approval", "Rejected by Super Admin", "Rejected")
+OLD_CLIENT_APPROVED = "Old Client - Approved"
+
+
+def client_info_review(sales: list) -> dict:
+    """Whether the latest Client Information Page submission passed its review: the Telegram review group
+    (an Old Client's invoice approval, which is its only review). Shown under Step 1 of the Client MASTER."""
+    if not sales:
+        return {"approved": False, "submitted": False, "status": "", "by": "", "at": "", "saleId": None}
+    sale = max(sales, key=lambda s: (_sale_day(s), str(s.get("id") or "")))
+    status = str(sale.get("status") or "")
+    group = sale.get("telegramReview") if isinstance(sale.get("telegramReview"), dict) else {}
+    if sale.get("clientType") == OLD_CLIENT:
+        approved = status == OLD_CLIENT_APPROVED
+    else:
+        approved = group.get("decision") == "Approved" or (bool(status) and status not in NOT_REVIEWED)
+    return {"approved": approved, "submitted": True, "status": status, "saleId": sale.get("id"),
+            "by": group.get("by") or "", "at": group.get("at") or ""}
+
+
 def _iso_day(value) -> str:
     text = str(value or "").strip()
     m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", text)
@@ -228,12 +251,15 @@ def _iso_day(value) -> str:
     return f"{m[3]}-{int(m[2]):02d}-{int(m[1]):02d}" if m else ""
 
 
-def client_status(sales: list, paid: list, pan: str, today: Optional[str] = None) -> dict:
-    """The five-step overview at the top of the Client MASTER: KRA, eKYC/MITC, Welcome Kit, Service, Expired."""
+def client_status(sales: list, paid: list, pan: str, today: Optional[str] = None,
+                  kra_records: Optional[list] = None, kit_log: Optional[list] = None) -> dict:
+    """The five-step overview at the top of the Client MASTER: KRA, eKYC/MITC, Welcome Kit, Service, Expired.
+    `kra_records` / `kit_log` let the full export read those collections once instead of per client."""
     today = today or datetime.now(timezone(timedelta(hours=5, minutes=30))).date().isoformat()
     sale_ids = {s.get("id") for s in sales if s.get("id")}
 
-    kra = [r for r in store.all(KRA_RECORDS) if (pan and r.get("pan") == pan) or r.get("saleId") in sale_ids]
+    kra_records = store.all(KRA_RECORDS) if kra_records is None else kra_records
+    kra = [r for r in kra_records if (pan and r.get("pan") == pan) or r.get("saleId") in sale_ids]
     kra.sort(key=lambda r: r.get("fetchedAt") or "")
     kra_last = kra[-1] if kra else None
 
@@ -248,7 +274,8 @@ def client_status(sales: list, paid: list, pan: str, today: Optional[str] = None
     signed_at = next((p.get("eSignedAt") for p in sorted(paid, key=lambda p: p.get("serviceStartDate") or "", reverse=True)
                       if p.get("eSignedAt")), "") or next((s.get("eSignedAt") for s in sales if s.get("eSignedAt")), "")
 
-    kits = [e for e in (store.get_value(WELCOME_KIT_LOG, []) or []) if e.get("saleId") in sale_ids]
+    kit_log = (store.get_value(WELCOME_KIT_LOG, []) or []) if kit_log is None else kit_log
+    kits = [e for e in kit_log if e.get("saleId") in sale_ids]
     kits.sort(key=lambda e: e.get("sentAt") or "")
     kit_sale = next((s for s in reversed(live) if s.get("eSignStatus") == "Completed"), None) or sale
 
@@ -260,6 +287,7 @@ def client_status(sales: list, paid: list, pan: str, today: Optional[str] = None
     expired = bool(current) and not running
 
     return {
+        "review": client_info_review(sales),
         "kra": {"completed": bool(kra_last), "kycStatus": (kra_last or {}).get("kycStatus") or "",
                 "fetchedAt": (kra_last or {}).get("fetchedAt") or "", "saleId": (sale or {}).get("id")},
         "ekyc": {"completed": signed, "linkSent": link_sent or signed, "saleId": (sale or {}).get("id"),
@@ -299,6 +327,79 @@ def find_client(kind: str, value: str) -> Optional[dict]:
         "invoices": _invoices(reviews),
         "status": client_status(sales, paid, pan),
     }
+
+
+def _record_ids(doc: dict) -> tuple:
+    """(PAN, mobile) a record carries, either may be ''."""
+    pan = next((p for p in (_pan(i.get("panNumber")) for i in _infos(doc)) if PAN_RE.fullmatch(p)), "")
+    mobile = next((m for i in _infos(doc) for m in (_mobile(i.get(k)) for k in ("phone1", "phone2", "phone")) if m), "")
+    return pan, mobile
+
+
+def export_all(today: Optional[str] = None) -> list:
+    """Every client the Client MASTER can show, each in the shape find_client() returns plus its grievance
+    files: the full backup offered before Clear all lead & sales data. Each collection is read once."""
+    sales = store.all("sales")
+    leads = [d for d in store.all("leads") if isinstance(d.get("clientInfo"), dict) and d["clientInfo"]]
+    esigns, paid, reviews = store.all("eSignRecords"), store.all("paidClients"), store.all(REVIEWS)
+    kra_records, kit_log = store.all(KRA_RECORDS), store.get_value(WELCOME_KIT_LOG, []) or []
+    grievances = store.all(GRIEVANCES)
+
+    # A client is their PAN; a record with only a mobile joins the PAN seen with that mobile elsewhere
+    pan_of_mobile = {}
+    for doc in (*sales, *leads, *esigns, *paid, *reviews):
+        pan, mobile = _record_ids(doc)
+        if pan and mobile:
+            pan_of_mobile.setdefault(mobile, pan)
+    sale_key = {}
+
+    def key_of(doc: dict) -> str:
+        pan, mobile = _record_ids(doc)
+        if pan:
+            return f"PAN:{pan}"
+        if mobile:
+            return f"PAN:{pan_of_mobile[mobile]}" if mobile in pan_of_mobile else f"MOBILE:{mobile}"
+        return sale_key.get(doc.get("saleId")) or f"RECORD:{doc.get('saleId') or doc.get('id')}"
+
+    groups = {}
+
+    def add(kind: str, doc: dict) -> str:
+        key = key_of(doc)
+        groups.setdefault(key, {"sales": [], "leads": [], "esigns": [], "paid": [], "reviews": []})[kind].append(doc)
+        return key
+
+    for s in sales:
+        sale_key[s.get("id")] = add("sales", s)
+    for kind, docs in (("leads", leads), ("esigns", esigns), ("paid", paid), ("reviews", reviews)):
+        for d in docs:
+            add(kind, d)
+
+    out = []
+    for key, g in groups.items():
+        submissions = _submissions(g["sales"], g["leads"])
+        pan = key[4:] if key.startswith("PAN:") else ""
+        out.append({
+            "clientKey": key,
+            "client": submissions[0]["details"] if submissions else _clean((g["paid"] or g["esigns"] or g["reviews"] or [{}])[0]),
+            "submissions": submissions,
+            "leegality": _signings(g["sales"], g["esigns"], g["paid"]),
+            "invoices": _invoices(g["reviews"]),
+            "paid": [{k: p.get(k) for k in ("serviceName", "serviceTenure", "serviceStartDate", "serviceEndDate", "eSignedAt",
+                                            "status", "segments", "documentId", "submittedBy")} for p in g["paid"]],
+            "status": client_status(g["sales"], g["paid"], pan, today, kra_records, kit_log),
+            "grievances": [_view(m) for m in grievances if m.get("clientKey") == key],
+        })
+    out.sort(key=lambda c: str((c["client"] or {}).get("clientName") or c["clientKey"]).lower())
+    return out
+
+
+@router.get("/export")
+def export(current_user: dict = Depends(get_current_user)):
+    """Full Client MASTER backup (Super Admin only): offered before the Danger zone's Clear all lead & sales data."""
+    if current_user.get("role") != "Super Admin":
+        raise HTTPException(status_code=403, detail="Only a Super Admin can download the full Client Master backup.")
+    ensure_can_download(current_user)
+    return {"generatedAt": datetime.now(IST).isoformat(), "clients": export_all()}
 
 
 @router.get("/search")

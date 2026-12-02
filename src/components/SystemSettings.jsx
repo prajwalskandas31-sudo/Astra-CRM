@@ -14,6 +14,7 @@ import { DigitalSignatureVault } from './DigitalSignatureVault';
 import { LoginDisclaimerSettings } from './LoginDisclaimerSettings';
 import { isBackendAuthoritative, verifyPasswordWithServer } from '../services/backendConfig';
 import { confirmAsync } from './ConfirmDialog';
+import { DangerZone } from './DangerZone';
 
 export const SystemSettings = () => {
   const { 
@@ -42,8 +43,7 @@ export const SystemSettings = () => {
     financialSettings = {},
     updateFinancialSettings,
     leegalityConfig,
-    updateLeegalityConfig,
-    purgeAllData
+    updateLeegalityConfig
   } = useCRM();
   const { showToast } = useToast();
 
@@ -1695,34 +1695,8 @@ export const SystemSettings = () => {
         )
       )}
 
-      {/* Danger zone: wipes the shared lead / sales data on the server for everyone */}
-      {currentUser?.role === 'Super Admin' && (
-        <div className="directory-card danger-zone-card">
-          <div>
-            <h3><AlertCircle size={16} /> Danger zone</h3>
-            <p>
-              <strong>Clear all lead &amp; sales data</strong> permanently deletes, for every user: all leads, all sales
-              (with their Client Information), assignment files, master records and lead requests. Users, settings,
-              Paid and E-Sign records are kept. This cannot be undone.
-            </p>
-          </div>
-          <button
-            type="button"
-            className="btn-danger"
-            onClick={async () => {
-              const ok = await confirmAsync(
-                'This permanently deletes ALL leads, ALL sales (with their Client Information), assignment files, master records and lead requests for every user. It cannot be undone.',
-                { title: 'Clear all lead & sales data?', danger: true, confirmLabel: 'Delete everything', requireText: 'DELETE ALL LEADS' }
-              );
-              if (!ok) return;
-              purgeAllData();
-              showToast('All lead and sales data has been cleared.', 'info');
-            }}
-          >
-            <Trash2 size={14} /> Clear all lead &amp; sales data
-          </button>
-        </div>
-      )}
+      {/* Danger zone: password protected; offers a Client Master backup before wiping lead / sales data */}
+      <DangerZone />
 
     </div>
   );

@@ -96,6 +96,25 @@ export const getTenureProgress = (record, today = todayKey()) => {
   return { total, used, left, percent: Math.round((used / total) * 100) };
 };
 
+// The client agreement signed on Leegality is valid for one year from the e-Sign date
+export const AGREEMENT_VALIDITY = '12 Months';
+// Within this many days of the agreement's expiry it is flagged as expiring soon
+export const AGREEMENT_EXPIRING_SOON_DAYS = 30;
+
+/**
+ * Agreement validity for the Paid block: one year from the client's e-Sign date (the service start
+ * date when the sign time is not stored). Returns null when there is no e-Sign date.
+ */
+export const getAgreementProgress = (record, today = todayKey()) => {
+  const signed = parseSignDate(record?.eSignedAt) || record?.serviceStartDate || null;
+  const expiry = computeServiceEndDate(signed, AGREEMENT_VALIDITY);
+  if (!signed || !expiry) return null;
+  const progress = getTenureProgress({ serviceStartDate: signed, serviceEndDate: expiry }, today);
+  const expired = today >= expiry;
+  const state = expired ? 'expired' : progress.left <= AGREEMENT_EXPIRING_SOON_DAYS ? 'expiring' : 'valid';
+  return { ...progress, signed, expiry, expired, state };
+};
+
 // Trading segments a client can be enabled for in the Telegram Control Block; stored on the paid client as `segments`
 export const TRADING_SEGMENTS = [
   'NSE DERIVATIVES',

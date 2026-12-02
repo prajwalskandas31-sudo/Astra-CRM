@@ -13,8 +13,12 @@ export const TEAM_PERFORMANCE_SECTIONS = [
   { section: 'teams', label: 'Teams', icon: Users },
   { section: 'executives', label: 'All Executives', icon: Contact },
   { section: 'leads', label: 'Leads by Data Set & Disposition', icon: Layers },
-  { section: 'calls', label: 'Calls by Outcome', icon: PhoneCall },
-  { section: 'attendance', label: 'Attendance', icon: CalendarCheck }
+  { section: 'calls', label: 'Calls by Outcome', icon: PhoneCall }
+];
+
+/** Pages with no sidebar entry, opened from the CRM Dashboard's Quick Access dropdown. */
+export const QUICK_ACCESS_ONLY_PAGES = [
+  { id: 'attendance', label: 'Attendance', icon: CalendarCheck }
 ];
 
 /**
@@ -92,7 +96,7 @@ export const buildNavTree = ({ pendingSalesCount = 0, pendingRequestsCount = 0, 
 /** Every tab id in sidebar order (App.jsx falls back to the first one the user may open). */
 export const ALL_TAB_IDS = buildNavTree().flatMap(n =>
   n.children ? n.children.map(c => c.id) : [n.id, ...(n.subItems || []).map(c => c.id)]
-);
+).concat(QUICK_ACCESS_ONLY_PAGES.map(p => p.id));
 
 /** The blocks listed under the CRM Dashboard, for its "Switch to" dropdown. */
 export const DASHBOARD_SUB_BLOCKS = buildNavTree().find(n => n.id === 'dashboard').subItems;

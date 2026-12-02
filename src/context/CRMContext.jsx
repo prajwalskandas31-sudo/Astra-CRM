@@ -638,7 +638,14 @@ export const CRM_FEATURES = [
     id: 'team-performance',
     name: 'Team Performance Tracking',
     category: 'Operations & Dispositions',
-    description: 'Calls made, leads by data set and disposition, net sales and paid clients for a day or date range: your own as an Executive, your team as a Team Leader, every team for Admins. Anyone with people under them marks their attendance here.',
+    description: 'Calls made, leads by data set and disposition, net sales and paid clients for a day or date range: your own as an Executive, your team as a Team Leader, every team for Admins.',
+    defaultForRoles: ['Super Admin', 'Admin', 'Manager', 'Team Leader', 'Executive']
+  },
+  {
+    id: 'attendance',
+    name: 'Attendance',
+    category: 'Operations & Dispositions',
+    description: 'Opened from Quick Access on the CRM Dashboard. Anyone with people under them marks their attendance; a marked entry is locked and only the Super Admin can change or clear it.',
     defaultForRoles: ['Super Admin', 'Admin', 'Manager', 'Team Leader', 'Executive']
   },
   {

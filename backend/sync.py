@@ -366,14 +366,23 @@ def _call_stats_check(user: dict, old: Optional[dict], new: Optional[dict]) -> O
 
 
 ATTENDANCE_STATUSES = {"Present", "Absent", "Half Day", "Leave"}
+ATTENDANCE_LOCKED = "Contact Super Admin."
 
 
 def _attendance_check(user: dict, old: Optional[dict], new: Optional[dict]) -> Optional[str]:
     """Attendance is marked by someone the person reports to (directly or higher up): the scoped
-    write already limits it to the marker's team, and only a Super Admin may mark their own."""
+    write already limits it to the marker's team, and only a Super Admin may mark their own.
+    Once marked, an entry is locked: only a Super Admin may change or clear it."""
+    super_admin = user["role"] == "Super Admin"
     for doc in (old, new):
-        if doc is not None and doc.get("userId") == user["id"] and user["role"] != "Super Admin":
+        if doc is not None and doc.get("userId") == user["id"] and not super_admin:
             return "Your attendance is marked by the person you report to."
+    if old is not None and not super_admin:
+        if new is None or new.get("status") != old.get("status"):
+            return ATTENDANCE_LOCKED
+        # The same mark sent again (e.g. a re-sync) changes nothing and keeps who marked it
+        new.update({k: old.get(k) for k in ("markedById", "markedByName", "markedAt") if k in old})
+        return None
     if new is None:
         return None
     if not _is_date_key(new.get("date")) or new.get("id") != f"{new.get('userId')}:{new.get('date')}":
