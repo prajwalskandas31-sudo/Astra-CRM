@@ -6,6 +6,7 @@ import { dashboardScope, leadsOwnedBy } from '../lib/teamScope';
 import {
   PhoneCall, Users, UserCheck, CalendarClock, CalendarX2, ChevronRight, ChevronDown, Activity, Coffee, Target, Compass
 } from 'lucide-react';
+import { UserSnapshotCard } from './UserSnapshotCard';
 import '../styles/dashboard.css';
 
 const NEW_LEAD = 'New Lead';
@@ -250,6 +251,8 @@ export const DashboardOverview = ({ onOpenBlock, onPickStage }) => {
     .map(t => ({ ...t, ...NAV_ITEMS.get(t.id) }));
 
   const showAgents = scope.kind !== 'self' && agents.length > 0;
+  // The snapshot shows salaries: Super Admin and Admin only (the server checks the same)
+  const showSnapshot = ['Super Admin', 'Admin'].includes(role) && ['Super Admin', 'Admin'].includes(currentUser?.role);
   const canOpenPerformance = hasPermission('team-performance') && onOpenBlock;
 
   return (
@@ -306,7 +309,8 @@ export const DashboardOverview = ({ onOpenBlock, onPickStage }) => {
               )}
             </article>
 
-            {/* Calls and activity */}
+            {/* Super Admin / Admin: the User Snapshot replaces Agent Activity; everyone else keeps their activity card */}
+            {showSnapshot ? <UserSnapshotCard /> : (
             <article className="dash-card dash-activity-card">
               <div className="dash-card-head">
                 <h3>{showAgents ? 'Agent Activity' : 'My Activity'}</h3>
@@ -356,6 +360,7 @@ export const DashboardOverview = ({ onOpenBlock, onPickStage }) => {
                 )}
               </div>
             </article>
+            )}
           </div>
 
           {tiles.length > 0 && onOpenBlock && (
