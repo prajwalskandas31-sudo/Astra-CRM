@@ -164,8 +164,12 @@ def submit_old_client(alert: cit.ClientInfoAlert, current_user: dict = Depends(g
             sent = sale_review._telegram("sendMessage", chat_id=target["id"], text=button_message(record), parse_mode="HTML",
                                          reply_markup=sale_review.old_client_buttons(button_key(record)),
                                          disable_web_page_preview=True)
-        except Exception as err:  # noqa: BLE001 - reported to the executive, who can send it again
+        except RuntimeError as err:  # Telegram's own answer (ok: false), e.g. "chat not found"
             raise HTTPException(status_code=502, detail=f"Telegram: {err}") from None
+        except Exception as err:  # noqa: BLE001 - network errors carry the URL, which holds the bot token
+            log.warning("Old client review not posted to Telegram: %s", type(err).__name__)
+            raise HTTPException(status_code=502, detail=f"Telegram could not be reached ({type(err).__name__}). "
+                                                        "Please send it again.") from None
         record["telegram"] = {"bot": "sale_review", "chatId": str(target["id"]), "messageId": sent.get("message_id")}
         store.put(REVIEWS, record["id"], record)
         # The transaction proofs follow under the message once the sale has synced (sale_review's poller)
