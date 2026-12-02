@@ -681,9 +681,10 @@ export const ClientInformationModal = ({
     const submitted = lead?.id ? await submitClientInformationReview(lead.id, finalData, transactionAttachments) : null;
 
     if (submitted?.id && oldClient) {
-      // Old Client: the group gets the details with an Approve / Decline link; approval emails only the invoice
+      // Old Client: the review group gets every detail, marked OLD, with Approve / Reject buttons; approval emails
+      // only the invoice (no e-KYC or e-Sign)
       postClientInfoToTelegram({ saleId: submitted.id, leadId: lead.id, clientInfo: finalData, attachments: transactionAttachments, oldClient: true })
-        .then(res => { if (res && !res.skipped) showToast('Old Client details posted to the Telegram group for approval. The invoice is emailed once approved.', 'success'); })
+        .then(res => { if (res && !res.skipped) showToast('Old Client details posted to the Telegram review group (Approve / Reject). Once approved, only the invoice is emailed: no e-Sign.', 'success'); })
         .catch(err => showToast(`Telegram group not updated, so nobody can approve this Old Client sale yet: ${err.message}. Open the form and send it again.`, 'error'));
     } else if (submitted?.id && !submitted.viaTelegram) {
       // With the Approve / Reject review group on, the server posts the submission (with the e-KYC link)

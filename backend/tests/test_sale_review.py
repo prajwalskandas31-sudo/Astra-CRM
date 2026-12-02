@@ -89,7 +89,7 @@ def test_posts_full_details_with_buttons_once_bound(crm, bot):
     sr.flush_outbox()
     msg = [c for c in bot if c[0] == "sendMessage" and c[1].get("reply_markup")][-1][1]
     assert msg["chat_id"] == GROUP and msg["parse_mode"] == "HTML"
-    for text in ("NEW CLIENT", "Funds Credited To", "ABCDE1234F", "Mr. Ravi &lt;Kumar&gt;", "ravi@example.com", "9876543210", "Karnataka",
+    for text in ("<b>NEW</b> · New Client", "Funds Credited To", "ABCDE1234F", "Mr. Ravi &lt;Kumar&gt;", "ravi@example.com", "9876543210", "Karnataka",
                  "Index Options", "3 Months", "UTR123", "₹1,18,000.00", "₹1,00,000.00", "proof.png"):
         assert text in msg["text"], text
     assert "?ekyc=SL-tg2" not in msg["text"]  # no CRM_PUBLIC_URL in tests: no link
