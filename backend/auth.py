@@ -195,11 +195,23 @@ def require_roles(allowed_roles: list[str]):
 
 
 # ==========================================
-# Feature Access (Feature Access Block, collection "userPermissions")
+# Feature Access (Feature Access Block, collection "rolePermissions")
 # ==========================================
+# Permissions are set per role: one record per role name {"id": role, "value": {featureId: True/False}}.
+# A switch applies to every user of that role; features without a switch keep the role's default.
+ROLE_PERMISSIONS = "rolePermissions"
+ROLE_ALIASES = {"Team Lead": "Team Leader"}
+
+
+def permission_role(role: Optional[str]) -> str:
+    role = (role or "").strip()
+    return ROLE_ALIASES.get(role, role)
+
+
 def granted_features(user: dict) -> dict:
-    """The Super Admin's explicit switches for this user: {featureId: True/False}."""
-    perms = (store.get("userPermissions", user.get("id") or "") or {}).get("value")
+    """The Super Admin's switches for this user's role: {featureId: True/False}."""
+    role = permission_role(user.get("role"))
+    perms = (store.get(ROLE_PERMISSIONS, role) or {}).get("value") if role else None
     return perms if isinstance(perms, dict) else {}
 
 
@@ -214,7 +226,7 @@ def has_feature(user: dict, feature_id: str, default_roles=ADMIN_ROLES) -> bool:
 
 
 def explicitly_granted(user: dict, *feature_ids: str) -> bool:
-    """Whether the Super Admin has switched ON one of these blocks for this user in Feature Access."""
+    """Whether the Super Admin has switched ON one of these blocks for this user's role in Feature Access."""
     perms = granted_features(user)
     return any(perms.get(f) is True for f in feature_ids)
 

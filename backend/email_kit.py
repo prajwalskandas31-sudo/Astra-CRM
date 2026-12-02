@@ -26,11 +26,11 @@ from pydantic import BaseModel
 
 try:
     from backend import store
-    from backend.auth import require_roles, get_current_user
+    from backend.auth import require_roles, get_current_user, granted_features
     from backend import leegality
 except ImportError:
     import store
-    from auth import require_roles, get_current_user
+    from auth import require_roles, get_current_user, granted_features
     import leegality
 
 
@@ -79,7 +79,7 @@ SEND_FEATURE = "send-welcome-kit"  # the Send Welcome Kit block; kept in step wi
 
 def _can_send_kits(user: dict) -> bool:
     """Send Welcome Kit access: a Feature Access override first, else Super Admin / Admin (as before)."""
-    perms = (store.get("userPermissions", user["id"]) or {}).get("value")
+    perms = granted_features(user)
     if isinstance(perms, dict) and isinstance(perms.get(SEND_FEATURE), bool):
         return perms[SEND_FEATURE]
     return user.get("role") in ("Super Admin", "Admin")

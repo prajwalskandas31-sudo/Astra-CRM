@@ -12,9 +12,9 @@ EXEC_ID = "usr-3"
 @pytest.fixture
 def grant(crm):
     def _grant(**features):
-        crm.store.put("userPermissions", EXEC_ID, {"id": EXEC_ID, "value": features})
+        crm.store.put("rolePermissions", "Executive", {"id": "Executive", "value": features})
     yield _grant
-    crm.store.delete("userPermissions", EXEC_ID)
+    crm.store.delete("rolePermissions", "Executive")
 
 
 def get(crm, path, **params):
@@ -69,3 +69,31 @@ def test_test_sms_and_esign_dispatch_stay_super_admin(crm, grant):
     assert crm.client.post("/api/broadcasts/test", json={"segment": "X", "call": "y"}, headers=tok).status_code == 403
     assert crm.client.post("/api/leegality/esign/dispatch", json={"saleId": "S", "clientName": "c", "serviceTenure": "1 Month"},
                            headers=tok).status_code == 403
+
+
+def test_a_role_switch_applies_to_every_user_of_that_role(crm, grant):
+    # Two Executives: switching the block on for the role opens it for both, off closes it for both
+    second = crm.token("abhinaya.m@company.com")  # another seeded Executive
+    grant(**{"telegram-control": True})
+    assert get(crm, "/api/broadcasts").status_code == 200
+    assert crm.client.get("/api/broadcasts", headers=bearer(second)).status_code == 200
+    grant(**{"telegram-control": False})
+    assert crm.client.get("/api/broadcasts", headers=bearer(second)).status_code == 403
+
+
+def test_role_switches_are_set_by_the_super_admin_only_and_read_per_role(crm, grant):
+    sa, ex = bearer(crm.token(SA)), bearer(crm.token(EXEC))
+
+    def push(headers, doc):
+        res = crm.client.post("/api/sync", headers=headers, json={"collections": {"rolePermissions": {"upserts": [doc]}}})
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    assert push(ex, {"id": "Executive", "value": {"salary-block": True}})["rejected"]["rolePermissions"]
+    assert push(sa, {"id": "Super Admin", "value": {"dashboard": False}})["rejected"]["rolePermissions"]
+    assert push(sa, {"id": "Executive", "value": {"salary-block": "yes"}})["rejected"]["rolePermissions"]
+    assert not push(sa, {"id": "Executive", "value": {"salary-block": True}})["rejected"]["rolePermissions"]
+    assert not push(sa, {"id": "Manager", "value": {"salary-block": True}})["rejected"]["rolePermissions"]
+    # An Executive reads only the Executive switches
+    assert [d["id"] for d in pull(crm, "rolePermissions")] == ["Executive"]
+    crm.store.delete("rolePermissions", "Manager")

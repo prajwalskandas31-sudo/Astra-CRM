@@ -30,12 +30,12 @@ from reportlab.platypus import Paragraph
 
 try:
     from backend import store, salary, invoice
-    from backend.auth import get_current_user, ensure_can_download
+    from backend.auth import get_current_user, ensure_can_download, granted_features
 except ImportError:
     import store
     import salary
     import invoice
-    from auth import get_current_user, ensure_can_download
+    from auth import get_current_user, ensure_can_download, granted_features
 
 router = APIRouter(prefix="/api/payslip", tags=["payslip"])
 
@@ -48,8 +48,8 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # Access
 # ==========================================
 def _allowed(user: dict) -> bool:
-    """Same rule as hasPermission() in CRMContext.jsx: a Feature Access override first, then the role."""
-    perms = (store.get("userPermissions", user["id"]) or {}).get("value")
+    """Same rule as hasPermission() in CRMContext.jsx: the role's Feature Access switch first, then its default."""
+    perms = granted_features(user)
     if isinstance(perms, dict) and isinstance(perms.get(FEATURE_ID), bool):
         return perms[FEATURE_ID]
     return user.get("role") in DEFAULT_ROLES

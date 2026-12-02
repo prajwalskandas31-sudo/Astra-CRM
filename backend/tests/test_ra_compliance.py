@@ -83,12 +83,12 @@ def test_feature_access(crm_clean):
     assert get(crm, who=ADMIN).status_code == 403
     assert put(crm, "socialBio", {"rows": []}, who=ADMIN).status_code == 403
     admin = next(u for u in crm.store.all("users") if u.get("email") == ADMIN)
-    crm.store.put("userPermissions", admin["id"], {"id": admin["id"], "value": {"ra-compliance": True}})
+    crm.store.put("rolePermissions", "Admin", {"id": "Admin", "value": {"ra-compliance": True}})
     try:
         assert get(crm, who=ADMIN).status_code == 200
         assert put(crm, "socialBio", {"rows": [{"id": "a", "platform": "Instagram"}]}, who=ADMIN).status_code == 200
     finally:
-        crm.store.delete("userPermissions", admin["id"])
+        crm.store.delete("rolePermissions", "Admin")
     # nor can the records be read or written through the generic sync
     r = crm.client.get("/api/sync", params={"collections": "raCompliance", "since": 0}, headers=bearer(crm.token(SA)))
     assert r.status_code == 404

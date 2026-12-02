@@ -129,11 +129,11 @@ def test_not_esigned_or_unknown_is_404_and_invoice_2_needs_a_service_value(ib):
 def test_super_admin_only_unless_feature_access_grants_it(ib):
     assert get(ib, ADMIN).status_code == 403 and get(ib, EXEC).status_code == 403
     admin = next(u for u in ib.store.all("users") if u.get("email") == ADMIN)
-    ib.store.put("userPermissions", admin["id"], {"id": admin["id"], "value": {"invoice-block": True}})
+    ib.store.put("rolePermissions", "Admin", {"id": "Admin", "value": {"invoice-block": True}})
     try:
         assert get(ib, ADMIN).status_code == 200
     finally:
-        ib.store.delete("userPermissions", admin["id"])
+        ib.store.delete("rolePermissions", "Admin")
 
 
 def test_controls_change_rates_notes_and_default_branch(ib):

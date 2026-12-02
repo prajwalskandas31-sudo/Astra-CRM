@@ -14,8 +14,8 @@ ROWS = [("Name", "SINGH SAURAV SANJAY"), ("PAN", "HQAPS3584N"), ("KRA Name", "ND
 def kra(crm):
     for name in ("kraRecords", "kraFiles"):
         crm.store.delete_many(name, [d["id"] for d in crm.store.all(name)])
-    for uid in ("usr-10", "usr-11"):
-        crm.store.delete("userPermissions", uid)
+    for role in ("Team Leader", "Admin"):
+        crm.store.delete("rolePermissions", role)
     # Priya's team (usr-3) and someone outside it (usr-6)
     crm.store.put("sales", "SL-kra-1", {"id": "SL-kra-1", "clientName": "Saurav", "panNumber": "HQAPS3584N",
                                         "submittedByUserId": "usr-3", "fullClientInfo": {"clientName": "Singh Saurav Sanjay"}})
@@ -70,7 +70,7 @@ def test_client_without_valid_pan_is_refused(crm, kra, monkeypatch):
 
 def test_feature_access_grant_is_scoped_to_own_team(crm, kra, monkeypatch):
     fake_cvl(kra, monkeypatch)
-    crm.store.put("userPermissions", "usr-10", {"id": "usr-10", "value": {"kra-block": True}})
+    crm.store.put("rolePermissions", "Team Leader", {"id": "Team Leader", "value": {"kra-block": True}})
     h = bearer(crm.token(TL))
     assert crm.client.post("/api/kra/sales/SL-kra-1/trigger", headers=h).status_code == 200
     assert crm.client.post("/api/kra/sales/SL-kra-2/trigger", headers=h).status_code == 404
@@ -85,6 +85,6 @@ def test_feature_access_grant_is_scoped_to_own_team(crm, kra, monkeypatch):
 
 
 def test_feature_access_can_switch_admin_off(crm, kra):
-    crm.store.put("userPermissions", "usr-11", {"id": "usr-11", "value": {"kra-block": False}})
+    crm.store.put("rolePermissions", "Admin", {"id": "Admin", "value": {"kra-block": False}})
     assert crm.client.get("/api/kra/records", headers=bearer(crm.token(ADMIN))).status_code == 403
     assert crm.client.get("/api/kra/records", headers=bearer(crm.token(SA))).status_code == 200
