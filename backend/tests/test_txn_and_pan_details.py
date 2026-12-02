@@ -115,7 +115,12 @@ def test_non_individual_old_client_gets_its_firm_gstin_and_certificate(crm, tok)
                                                  "gstCertificateFile": CERT, "email": "apex@example.com"}})
     d = details(crm, tok["exec"], "FIRMP1234F").json()["details"]
     assert d["clientCategory"] == "Non-Individual" and d["firmName"] == "Apex Securities Pvt Ltd"
-    assert d["gstin"] == "29ABCDE1234F1Z5" and d["gstCertificateFile"]["dataUrl"] == CERT["dataUrl"]
+    assert d["gstin"] == "29ABCDE1234F1Z5"
+    # Sold by another team (usr-6): the details come, the certificate file does not
+    assert "gstCertificateFile" not in d
+    crm.store.put("sales", "ni-sale", {**crm.store.get("sales", "ni-sale"), "submittedByUserId": "usr-3"})
+    d = details(crm, tok["exec"], "FIRMP1234F").json()["details"]
+    assert d["gstCertificateFile"]["dataUrl"] == CERT["dataUrl"]
 
 
 def test_an_individuals_placeholder_firm_name_is_never_filled_in(crm, tok):

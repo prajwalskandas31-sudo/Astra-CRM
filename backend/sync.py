@@ -792,6 +792,7 @@ def pan_details(pan: str = Query(..., max_length=20), leadId: str = Query("", ma
     if not _count_pan_lookup(current_user["id"]):
         raise HTTPException(status_code=429, detail=f"Too many PAN lookups: at most {PAN_LOOKUP_LIMIT} an hour. Try again later.")
     _pan_log.info("PAN details lookup by %s for lead %s (PAN ending %s)", current_user["id"], leadId, pan[-4:])
+    viewer = _Viewer(current_user)
     found = []
     for rank, (collection, _label) in enumerate(PAN_SOURCES):
         for doc in store.find_by_key(collection, "pan", pan):
@@ -808,8 +809,11 @@ def pan_details(pan: str = Query(..., max_length=20), leadId: str = Query("", ma
                        if isinstance(merged.get(k), (str, int, float)) and str(merged[k]).strip()
                        and (firm or k not in FIRM_FIELDS)}
             cert = merged.get("gstCertificateFile")
-            if firm and isinstance(cert, dict) and str(cert.get("dataUrl") or "").startswith("data:"):
-                # The certificate on file, so a Non-Individual Old Client need not upload it again
+            policy = POLICIES.get(collection)
+            # The certificate on file, so a Non-Individual Old Client need not upload it again. Unlike the
+            # identity fields it is a document, so only from a record this user may read anyway (own / team)
+            if (firm and isinstance(cert, dict) and str(cert.get("dataUrl") or "").startswith("data:") and policy
+                    and viewer.can_read(policy, policy.owner(doc) if policy.owner else None, doc)):
                 details["gstCertificateFile"] = {k: cert.get(k) for k in ("name", "size", "type", "dataUrl")}
             if details:
                 found.append((_when(doc), -rank, details))
