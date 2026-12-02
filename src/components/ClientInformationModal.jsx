@@ -82,6 +82,19 @@ const formatServiceValue = (v) => (v === '' || v === undefined || v === null || 
 // a Non-Individual (Corporate / Firm) client has no cap of any kind.
 export const limitAppliesTo = (clientCategory) => clientCategory !== 'Non-Individual';
 
+// Non-Individual (Corporate / Firm) extras: Firm Name, GSTIN and the GST certificate
+export const NON_INDIVIDUAL = 'Non-Individual';
+export const GSTIN_PATTERN = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/;  // same as backend/client_master.py
+const GST_FILE_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/jpg'];
+const GST_FILE_MAX_BYTES = 1024 * 1024;  // 1 MB
+// The server refuses a record over 2,000,000 characters (backend/sync.py MAX_RECORD_CHARS); the uploads
+// travel inside the sale, so keep them well under it rather than have the whole submission refused.
+const MAX_UPLOAD_CHARS = 1_600_000;
+const uploadChars = (files) => files.reduce((n, f) => n + (typeof f?.dataUrl === 'string' ? f.dataUrl.length : 0), 0);
+// Leads made without a company name get "<name> Co." / "<name> Org" as a placeholder; never offer it as a firm name
+const placeholderFirm = (lead) => !lead?.clientName || lead.clientName === lead.contactPerson
+  || lead.clientName === `${lead.contactPerson} Co.` || lead.clientName === `${lead.contactPerson} Org`;
+
 // How a Company Profile bank account is named on the page, in the saved sale and in the Telegram review
 export const accountLabel = (a) => [a?.bankName, a?.accountNumber && `A/c ${a.accountNumber}`, a?.ifscCode && `IFSC ${a.ifscCode}`]
   .filter(Boolean).join(' · ');
@@ -190,7 +203,7 @@ export const ClientInformationModal = ({
         clientCategory: existing.clientCategory || 'Individual',
         clientPrefix: existing.clientPrefix || 'Mr.',
         clientName: existing.clientName || lead.contactPerson || '',
-        firmName: existing.firmName || (lead.clientName && lead.clientName !== lead.contactPerson ? lead.clientName : ''),
+        firmName: existing.firmName || (placeholderFirm(lead) ? '' : lead.clientName),
         gstin: existing.gstin || '',
         gstCertificateFile: existing.gstCertificateFile || null,
         email: existing.email || lead.email || '',
@@ -456,10 +469,20 @@ export const ClientInformationModal = ({
   // GST Certificate Soft Copy Handler
   const handleGSTFileChange = (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';  // the same file can be picked again after removing it
     if (!file) return;
+    if (!GST_FILE_TYPES.includes(file.type)) {
+      showToast(`'${file.name}' format not supported. Use PDF, JPG, or PNG.`, 'warning');
+      return;
+    }
+    if (file.size > GST_FILE_MAX_BYTES) {
+      showToast(`'${file.name}' is ${(file.size / (1024 * 1024)).toFixed(1)} MB. The GST certificate can be 1 MB at most.`, 'error');
+      return;
+    }
 
     const reader = new FileReader();
     reader.onload = () => {
+      setFieldErrors(prev => ({ ...prev, gstCertificateFile: undefined }));
       setFormData(prev => ({
         ...prev,
         gstCertificateFile: {
@@ -583,7 +606,12 @@ export const ClientInformationModal = ({
     if (formData.clientCategory === 'Non-Individual') {
       if (!formData.firmName?.trim()) errors.firmName = 'Fill details';
       if (!formData.gstin?.trim()) errors.gstin = 'Fill details';
+      else if (!GSTIN_PATTERN.test(formData.gstin.trim().toUpperCase())) errors.gstin = 'Enter a valid 15-character GSTIN';
       if (!formData.gstCertificateFile) errors.gstCertificateFile = 'Fill details';
+    }
+    const nonIndividual = formData.clientCategory === NON_INDIVIDUAL;
+    if (uploadChars([...transactionAttachments, ...(nonIndividual ? [formData.gstCertificateFile] : [])]) > MAX_UPLOAD_CHARS) {
+      errors.uploads = 'The attachments are too large together (about 1.2 MB at most). Use smaller files.';
     }
 
     // 3. Transaction Numbers (At least 1 compulsory)
@@ -642,6 +670,8 @@ export const ClientInformationModal = ({
       const onlyError = Object.keys(errors).length === 1 ? Object.keys(errors)[0] : '';
       const toastText = onlyError === 'employeeSharing' ? errors.employeeSharing
         : onlyError === 'paymentModes' && errors.paymentModes.total ? errors.paymentModes.total
+        : onlyError === 'uploads' ? errors.uploads
+        : onlyError === 'gstin' ? errors.gstin
         : 'Fill details';
       showToast(toastText, 'error');
 
@@ -661,6 +691,10 @@ export const ClientInformationModal = ({
     const creditedAccount = companyAccounts.find(a => a.id === formData.creditedAccountId);
     const finalData = {
       ...formData,
+      // An Individual client has no firm: nothing typed there before switching category goes downstream
+      ...(formData.clientCategory === NON_INDIVIDUAL
+        ? { firmName: formData.firmName.trim(), gstin: formData.gstin.trim().toUpperCase() }
+        : { firmName: '', gstin: '', gstCertificateFile: null }),
       creditedAccount: creditedAccount ? accountLabel(creditedAccount) : '',
       transactionNumbers: validTxns,
       employeeSharing: sharingPayload(employeeSharing, formData.netSales),
@@ -1044,7 +1078,7 @@ export const ClientInformationModal = ({
                     <div className="form-group" style={{ margin: 0 }}>
                       <label style={{ fontSize: '0.78rem', fontWeight: 600, marginBottom: '5px', display: 'flex', justifyContent: 'space-between' }}>
                         <span>GSTIN Number <span style={{ color: '#ef4444' }}>*</span></span>
-                        {fieldErrors.gstin && <span style={{ color: '#ef4444', fontSize: '0.72rem' }}>Fill details</span>}
+                        {fieldErrors.gstin && <span style={{ color: '#ef4444', fontSize: '0.72rem' }}>{fieldErrors.gstin}</span>}
                       </label>
                       <input
                         type="text"

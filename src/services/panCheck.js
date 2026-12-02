@@ -96,7 +96,9 @@ export const fetchPanDetails = async (rawPan, leadId, { leads = [], sales = [], 
     docs.forEach(d => {
       const merged = { ...d, ...(d.clientInfo || {}), ...(d.fullClientInfo || {}) };
       if (!merged.clientName) merged.clientName = merged.contactPerson;
-      DETAIL_FIELDS.forEach(k => { if (merged[k]) details[k] = String(merged[k]); });
+      const firm = merged.clientCategory === 'Non-Individual';
+      DETAIL_FIELDS.forEach(k => { if (merged[k] && (firm || !['firmName', 'gstin'].includes(k))) details[k] = String(merged[k]); });
+      if (firm && merged.gstCertificateFile?.dataUrl) details.gstCertificateFile = merged.gstCertificateFile;
     });
     return { found: true, details };
   }

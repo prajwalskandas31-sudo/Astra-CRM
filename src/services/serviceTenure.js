@@ -164,7 +164,10 @@ export const buildPaidClient = ({ sale, clientInfo = {}, lead, eSignRecord, sign
     documentId: eSignRecord?.documentId || '',
     clientPrefix: clientInfo.clientPrefix || '',
     clientName: eSignRecord?.clientName || clientInfo.clientName || sale?.clientName || '',
-    firmName: clientInfo.firmName || '',
+    // Client Category travels with the client, so every block treats a Corporate / Firm client the same way
+    clientCategory: clientInfo.clientCategory || sale?.clientCategory || 'Individual',
+    firmName: clientInfo.clientCategory === 'Non-Individual' ? (clientInfo.firmName || '') : '',
+    gstin: clientInfo.clientCategory === 'Non-Individual' ? (clientInfo.gstin || '') : '',
     phone: eSignRecord?.phone || clientInfo.phone1 || sale?.phone1 || lead?.phone || '',
     email: eSignRecord?.email || clientInfo.email || sale?.email || '',
     panNumber: eSignRecord?.panNumber || clientInfo.panNumber || sale?.panNumber || '',

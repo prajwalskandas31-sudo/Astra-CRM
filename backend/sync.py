@@ -748,6 +748,8 @@ def txn_check(txn: str = Query(..., max_length=100), leadId: str = Query("", max
 # The fields an Old Client's PAN fills in: sections 1 (identity) and 2 (contact) of the Client Information page.
 # Phone Number 1 always comes from the lead, so it is not among them.
 PAN_DETAIL_FIELDS = ("clientCategory", "clientPrefix", "clientName", "firmName", "gstin", "email", "phone2", "clientState")
+NON_INDIVIDUAL = "Non-Individual"
+FIRM_FIELDS = ("firmName", "gstin")
 
 
 def _when(doc: dict) -> str:
@@ -799,8 +801,16 @@ def pan_details(pan: str = Query(..., max_length=20), leadId: str = Query("", ma
                       **(doc.get("fullClientInfo") if isinstance(doc.get("fullClientInfo"), dict) else {})}
             if not merged.get("clientName"):
                 merged["clientName"] = merged.get("contactPerson") or ""
+            # Firm Name / GSTIN / GST certificate belong to a Non-Individual record only: Individual records and the
+            # Paid block's older entries can hold a placeholder firm name ("<name> Co.") that is not the client's
+            firm = str(merged.get("clientCategory") or "").strip() == NON_INDIVIDUAL
             details = {k: str(merged[k]).strip() for k in PAN_DETAIL_FIELDS
-                       if isinstance(merged.get(k), (str, int, float)) and str(merged[k]).strip()}
+                       if isinstance(merged.get(k), (str, int, float)) and str(merged[k]).strip()
+                       and (firm or k not in FIRM_FIELDS)}
+            cert = merged.get("gstCertificateFile")
+            if firm and isinstance(cert, dict) and str(cert.get("dataUrl") or "").startswith("data:"):
+                # The certificate on file, so a Non-Individual Old Client need not upload it again
+                details["gstCertificateFile"] = {k: cert.get(k) for k in ("name", "size", "type", "dataUrl")}
             if details:
                 found.append((_when(doc), -rank, details))
     if not found:
