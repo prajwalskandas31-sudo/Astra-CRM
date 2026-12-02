@@ -36,6 +36,7 @@ try:
     from backend import ra_compliance
     from backend import extended_service
     from backend import user_nism
+    from backend import user_snapshot
     from backend.db_init import init_database
 except ImportError:
     import store
@@ -66,6 +67,7 @@ except ImportError:
     import ra_compliance
     import extended_service
     import user_nism
+    import user_snapshot
     from db_init import init_database
 
 
@@ -108,6 +110,7 @@ app.include_router(annexure_a_saas.router)
 app.include_router(ra_compliance.router)
 app.include_router(extended_service.router)
 app.include_router(user_nism.router)
+app.include_router(user_snapshot.router)
 
 
 # Telegram pollers for Trade Call Broadcasts; off when no bots are configured in backend/.env
