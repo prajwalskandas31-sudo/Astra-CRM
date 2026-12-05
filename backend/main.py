@@ -1,3 +1,4 @@
+import copy
 import os
 import re
 import uuid
@@ -37,6 +38,7 @@ try:
     from backend import extended_service
     from backend import user_nism
     from backend import user_snapshot
+    from backend import user_directory_log
     from backend.db_init import init_database
 except ImportError:
     import store
@@ -68,6 +70,7 @@ except ImportError:
     import extended_service
     import user_nism
     import user_snapshot
+    import user_directory_log
     from db_init import init_database
 
 
@@ -111,6 +114,7 @@ app.include_router(ra_compliance.router)
 app.include_router(extended_service.router)
 app.include_router(user_nism.router)
 app.include_router(user_snapshot.router)
+app.include_router(user_directory_log.router)
 
 
 # Telegram pollers for Trade Call Broadcasts; off when no bots are configured in backend/.env
@@ -431,6 +435,7 @@ def create_user(req: UserCreate, current_user: dict = Depends(require_roles(["Su
     }
     set_user_password(new_user, req.password)
     _save_user(new_user)
+    user_directory_log.log_created(new_user, current_user)
     return public_user(new_user)
 
 # Personal details captured on the Add / Edit User form
@@ -565,6 +570,7 @@ def update_user(user_id: str, req: UserUpdate, current_user: dict = Depends(get_
         mobile=req.mobile if "mobile" in changed else None,
     )
 
+    before = copy.deepcopy(user)
     if req.name is not None: user["name"] = req.name
     if req.mobile is not None: user["mobile"] = req.mobile
     if req.role is not None: user["role"] = req.role
@@ -590,6 +596,7 @@ def update_user(user_id: str, req: UserUpdate, current_user: dict = Depends(get_
     if req.documents is not None: user["documents"] = req.documents
 
     _save_user(user)
+    user_directory_log.log_updated(before, user, current_user)
     return public_user(user)
 
 @app.put("/api/users/{user_id}/toggle-status")
@@ -602,9 +609,11 @@ def toggle_user_status(user_id: str, current_user: dict = Depends(require_roles(
     if current_user["role"] != "Super Admin" and role_rank(user["role"]) >= role_rank("Admin"):
         raise HTTPException(status_code=403, detail="Access Denied: Admins cannot change Admin or Super Admin accounts.")
 
+    before = copy.deepcopy(user)
     user["status"] = "Inactive" if user["status"] == "Active" else "Active"
     user["tokenVersion"] = user.get("tokenVersion", 0) + 1
     _save_user(user)
+    user_directory_log.log_status(before, user, current_user)
     return public_user(user)
 
 @app.put("/api/users/{user_id}/password")
@@ -616,6 +625,7 @@ def change_user_password(user_id: str, req: PasswordChange, current_user: dict =
     validate_password_strength(req.newPassword)
     set_user_password(user, req.newPassword)
     _save_user(user)
+    user_directory_log.log_password(user, current_user)
     return {"message": f"Password updated for user {user['name']}"}
 
 @app.post("/api/users/{user_id}/reassign-and-delete")
@@ -639,6 +649,7 @@ def delete_user_with_reassignment(user_id: str, req: LeadReassignDelete, current
             _assign(lead, target_user, f"Pre-deletion lead reassigned to {target_user['name']} by Super Admin", now_str)
             reassigned_count += 1
         store.delete("users", user_id)
+    user_directory_log.log_deleted(user, current_user, f"{reassigned_count} reassigned to {target_user['name']}")
     return {"message": f"Reassigned {reassigned_count} leads to {target_user['name']} and deleted user {user['name']}."}
 
 @app.delete("/api/users/{user_id}")
@@ -651,6 +662,7 @@ def delete_user(user_id: str, current_user: dict = Depends(require_roles(["Super
     if store.all("leads", [user_id]):
         raise HTTPException(status_code=400, detail="User still holds leads. Reassign them before deleting.")
     store.delete("users", user_id)
+    user_directory_log.log_deleted(user, current_user)
     for doc in user_nism._docs_of(user_id):  # the user's NISM documents go with them
         store.delete(user_nism.DOC_FILES, doc["id"])
         store.delete(user_nism.DOCS, doc["id"])
@@ -1120,6 +1132,7 @@ def upload_user_document(user_id: str, req: UserDocumentUpload, current_user: di
     user = _user(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    before = copy.deepcopy(user)
     if "documents" not in user:
         user["documents"] = []
 
@@ -1144,6 +1157,7 @@ def upload_user_document(user_id: str, req: UserDocumentUpload, current_user: di
     else:
         user["documents"].append(doc_entry)
     _save_user(user)
+    user_directory_log.log_documents(before, user, current_user, "Document uploaded")
     return doc_entry
 
 @app.delete("/api/users/{user_id}/documents/{doc_id}")
@@ -1155,8 +1169,10 @@ def delete_user_document(user_id: str, doc_id: str, current_user: dict = Depends
     doc = next((d for d in docs if d["id"] == doc_id), None)
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
+    before = copy.deepcopy(user)
     docs.remove(doc)
     user["documents"] = docs
     _save_user(user)
+    user_directory_log.log_documents(before, user, current_user, "Document deleted")
     return {"message": "Document deleted successfully."}
 

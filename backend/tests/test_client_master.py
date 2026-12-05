@@ -263,3 +263,58 @@ def test_full_export_is_super_admin_only_and_holds_every_client(crm, tok):
     assert [i["invoiceNumber"] for i in client["invoices"]] == ["INV/2026-27/0007"]
     assert set(client["status"]) >= {"review", "kra", "ekyc", "welcomeKit", "service", "expired"}
     assert "transactionAttachments" not in client["client"]
+
+
+# ==========================================
+# Daily Operations
+# ==========================================
+def test_daily_ops_upload_limit_categories_and_pan_folder_zip(crm, tok):
+    import io
+    import zipfile
+    key = f"PAN:{PAN}"
+    up = lambda name, data=b"data", category="": crm.client.post("/api/client-master/daily-ops", headers=bearer(tok["sa"]), json={
+        "clientKey": key, "fileName": name, "category": category, "contentType": "", "dataBase64": b64(data)})
+    first = up("call 1.mp3", b"ring")
+    assert first.status_code == 200, first.text
+    assert first.json()["category"] == "Call Recording"
+    assert up("msgstore.db.crypt14").json()["category"] == "WhatsApp Backup"
+    assert up("kyc.pdf").json()["category"] == "Document"
+    assert up("notes.bin", category="Document").json()["category"] == "Document"
+    assert up("mystery.xyz").json()["category"] == "Other"
+    for i in range(4):
+        assert up("same.txt", f"copy{i}".encode()).status_code == 200
+    assert up("tenth.txt").status_code == 200
+    eleventh = up("one-too-many.txt")
+    assert eleventh.status_code == 429 and "10" in eleventh.json()["detail"]
+
+    listing = crm.client.get("/api/client-master/daily-ops", params={"clientKey": key}, headers=bearer(tok["sa"])).json()
+    assert listing["total"] == 10 and listing["uploadedToday"] == 10 and listing["folder"] == PAN
+    fid = first.json()["id"]
+    changed = crm.client.patch(f"/api/client-master/daily-ops/{fid}", headers=bearer(tok["admin"]), json={"fileName": "Welcome call", "category": "Other"})
+    assert changed.status_code == 200 and changed.json()["fileName"] == "Welcome call.mp3" and changed.json()["category"] == "Other"
+    assert crm.client.patch(f"/api/client-master/daily-ops/{fid}", headers=bearer(tok["sa"]), json={"category": "Nope"}).status_code == 400
+
+    one = crm.client.get(f"/api/client-master/daily-ops/{fid}/file", headers=bearer(tok["sa"]))
+    assert one.status_code == 200 and one.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(one.content)) as zf:
+        assert zf.namelist() == [f"{PAN}/Welcome call.mp3"] and zf.read(f"{PAN}/Welcome call.mp3") == b"ring"
+
+    today = listing["today"]
+    every = crm.client.get("/api/client-master/daily-ops-zip", params={"clientKey": key, "from": today, "to": today}, headers=bearer(tok["sa"]))
+    assert every.status_code == 200, every.text
+    with zipfile.ZipFile(io.BytesIO(every.content)) as zf:
+        names = zf.namelist()
+    assert len(names) == 10 and all(n.startswith(f"{PAN}/") for n in names)
+    assert {f"{PAN}/same.txt", f"{PAN}/same (2).txt", f"{PAN}/same (3).txt", f"{PAN}/same (4).txt"} <= set(names)
+    none = crm.client.get("/api/client-master/daily-ops-zip", params={"clientKey": key, "to": "2026-01-01"}, headers=bearer(tok["sa"]))
+    assert none.status_code == 404
+
+
+def test_daily_ops_access_and_bad_files(crm, tok):
+    post = lambda body, who="sa": crm.client.post("/api/client-master/daily-ops", headers=bearer(tok[who]), json=body)
+    assert post({"clientKey": f"PAN:{PAN}", "fileName": "a.txt", "dataBase64": b64(b"x")}, who="exec").status_code == 403
+    assert post({"clientKey": "PAN:ZZZZZ9999Z", "fileName": "a.txt", "dataBase64": b64(b"x")}).status_code == 404
+    assert post({"clientKey": "MOBILE:9876543210", "fileName": "a.txt", "dataBase64": "not base64!"}).status_code == 400
+    too_big = b64(b"x" * (crm.client_master.DAILY_OPS_MAX_FILE_BYTES + 1))
+    assert post({"clientKey": "MOBILE:9876543210", "fileName": "a.txt", "dataBase64": too_big}).status_code == 413
+    assert crm.client.get("/api/client-master/daily-ops/dop-nope/file", headers=bearer(tok["sa"])).status_code == 404

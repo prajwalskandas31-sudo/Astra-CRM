@@ -3,12 +3,13 @@ import { useToast } from './ToastNotification';
 import { useCRM } from '../context/CRMContext';
 import { sendWelcomeKit, describeSend } from '../services/emailService';
 import {
-  searchClient, listGrievances, uploadGrievance, renameGrievance, downloadGrievance, downloadInvoice
+  searchClient, listGrievances, uploadGrievance, renameGrievance, downloadGrievance, downloadInvoice,
+  listDailyOps, uploadDailyOps, updateDailyOps, downloadDailyOpsFile, downloadDailyOpsZip
 } from '../services/clientMasterService';
 import { ClientMasterEditor } from './ClientMasterEditor';
 import {
   Contact, Search, X, FileSignature, Receipt, Download, MessageSquareWarning, Upload, Pencil, Check, CalendarRange, Loader2,
-  CheckCircle2, XCircle, Send, Lock
+  CheckCircle2, XCircle, Send, Lock, FolderArchive
 } from 'lucide-react';
 import { useCanDownload } from '../lib/downloadAccess';
 
@@ -365,6 +366,216 @@ const ClientStatusOverview = ({ status, onChanged }) => {
   );
 };
 
+const OPS_CATEGORY_AUTO = '';
+
+/**
+ * Daily Operations: the client's working files (documents, call recordings, WhatsApp backups, anything else),
+ * up to 10 a day. Downloads come as a ZIP holding a folder named after the client's PAN.
+ */
+const DailyOperations = ({ clientKey }) => {
+  const { showToast } = useToast();
+  const canDownload = useCanDownload();
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [category, setCategory] = useState('All');
+  const [uploadAs, setUploadAs] = useState(OPS_CATEGORY_AUTO);
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [zipping, setZipping] = useState(false);
+  const [editing, setEditing] = useState(null); // { id, name }
+  const fileInput = useRef(null);
+
+  const load = useCallback(async () => {
+    if (from && to && from > to) return;
+    setLoading(true);
+    try {
+      setData(await listDailyOps(clientKey, from, to));
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [clientKey, from, to, showToast]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const left = data ? Math.max(0, data.maxPerDay - data.uploadedToday) : 0;
+  const categories = data?.categories || ['Document', 'Call Recording', 'WhatsApp Backup', 'Other'];
+  const shown = (data?.files || []).filter(f => category === 'All' || f.category === category);
+
+  const onFiles = async (e) => {
+    const files = [...e.target.files];
+    e.target.value = '';
+    if (!files.length || !data) return;
+    const tooBig = files.filter(f => f.size > data.maxFileBytes);
+    const ok = files.filter(f => f.size <= data.maxFileBytes);
+    if (tooBig.length) showToast(`Skipped (over ${formatSize(data.maxFileBytes)}): ${tooBig.map(f => f.name).join(', ')}`, 'error');
+    if (ok.length > left) showToast(`Only ${left} more file${left === 1 ? '' : 's'} can be uploaded for this client today; the first ${left} will be uploaded.`, 'info');
+    const batch = ok.slice(0, left);
+    if (!batch.length) return;
+    setUploading(true);
+    let done = 0;
+    try {
+      for (const file of batch) {
+        await uploadDailyOps(clientKey, file, uploadAs);
+        done += 1;
+      }
+      showToast(`${done} Daily Operations file${done === 1 ? '' : 's'} uploaded.`, 'success');
+    } catch (err) {
+      showToast(`${done ? `${done} uploaded, then: ` : ''}${err.message}`, 'error');
+    } finally {
+      setUploading(false);
+      load();
+    }
+  };
+
+  const replaceFile = (updated) => setData(prev => ({ ...prev, files: prev.files.map(f => (f.id === updated.id ? updated : f)) }));
+
+  const saveName = async () => {
+    const name = editing?.name.trim();
+    if (!name) return showToast('Enter a file name.', 'error');
+    try {
+      const updated = await updateDailyOps(editing.id, { fileName: name });
+      replaceFile(updated);
+      setEditing(null);
+      showToast(`Renamed to ${updated.fileName}.`, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const changeCategory = async (file, value) => {
+    try {
+      replaceFile(await updateDailyOps(file.id, { category: value }));
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const download = (file) => downloadDailyOpsFile(file, data.folder).catch(err => showToast(err.message, 'error'));
+  const downloadAll = async () => {
+    setZipping(true);
+    try {
+      await downloadDailyOpsZip(clientKey, data.folder, from, to);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setZipping(false);
+    }
+  };
+  const badRange = from && to && from > to;
+
+  return (
+    <Section
+      icon={FolderArchive}
+      title="Daily Operations"
+      subtitle={data
+        ? `Documents, call recordings, WhatsApp backups and other files: up to ${data.maxPerDay} per day for this client (${formatSize(data.maxFileBytes)} each). Uploaded today: ${data.uploadedToday} of ${data.maxPerDay}. Downloads are saved in a folder named ${data.folder}.`
+        : 'Daily Operations files for this client.'}
+      actions={(
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <select value={uploadAs} onChange={e => setUploadAs(e.target.value)} aria-label="Upload as" style={{ height: '36px', fontSize: '0.8rem' }}
+            title="The category the next upload is saved under">
+            <option value={OPS_CATEGORY_AUTO}>Category: detect from file</option>
+            {categories.map(c => <option key={c} value={c}>Upload as {c}</option>)}
+          </select>
+          <input ref={fileInput} type="file" multiple hidden onChange={onFiles} />
+          <button type="button" className="btn-primary" disabled={!data || uploading || left === 0} onClick={() => fileInput.current?.click()}
+            title={left === 0 ? 'The daily limit is reached; upload more tomorrow.' : undefined}
+            style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            {uploading ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
+            {uploading ? 'Uploading…' : left === 0 && data ? 'Daily limit reached' : 'Upload Files'}
+          </button>
+        </div>
+      )}
+    >
+      <div className="paid-filters" style={{ alignItems: 'flex-end' }}>
+        <CalendarRange size={16} color="var(--text-muted)" style={{ marginBottom: '10px' }} />
+        <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+          From
+          <input type="date" value={from} max={to || undefined} onChange={e => setFrom(e.target.value)} style={{ height: '36px', fontSize: '0.83rem' }} />
+        </label>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+          To
+          <input type="date" value={to} min={from || undefined} onChange={e => setTo(e.target.value)} style={{ height: '36px', fontSize: '0.83rem' }} />
+        </label>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+          Category
+          <select value={category} onChange={e => setCategory(e.target.value)} style={{ height: '36px', fontSize: '0.83rem' }}>
+            <option value="All">All categories</option>
+            {categories.map(c => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </label>
+        {(from || to) && (
+          <button type="button" className="btn-secondary" style={{ height: '36px' }} onClick={() => { setFrom(''); setTo(''); }}>Clear dates</button>
+        )}
+        {canDownload && data && data.files.length > 0 && (
+          <button type="button" className="btn-secondary" disabled={zipping || badRange} onClick={downloadAll}
+            style={{ height: '36px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+            title={`Every file uploaded ${from || to ? 'in these dates' : 'for this client'}, in a folder named ${data.folder}`}>
+            {zipping ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+            {from || to ? 'Download these dates' : 'Download all'} ({data.folder} folder)
+          </button>
+        )}
+        {badRange && <span style={{ color: 'var(--status-danger)', fontSize: '0.8rem', marginBottom: '10px' }}>The From date is after the To date.</span>}
+      </div>
+
+      {!data || loading && !data.files.length ? (
+        <Empty>Loading…</Empty>
+      ) : shown.length === 0 ? (
+        <Empty>{data.total === 0 ? 'No Daily Operations files uploaded for this client yet.' : 'No Daily Operations files match these filters.'}</Empty>
+      ) : (
+        <div className="table-responsive">
+          <table className="crm-table">
+            <thead>
+              <tr><th>File Name</th><th>Category</th><th>Uploaded</th><th>Uploaded By</th><th>Size</th><th aria-label="Actions" /></tr>
+            </thead>
+            <tbody>
+              {shown.map(f => (
+                <tr key={f.id}>
+                  <td style={{ minWidth: '220px' }}>
+                    {editing?.id === f.id ? (
+                      <form onSubmit={e => { e.preventDefault(); saveName(); }} style={{ display: 'flex', gap: '6px' }}>
+                        <input autoFocus value={editing.name} maxLength={150} onChange={e => setEditing({ ...editing, name: e.target.value })}
+                          onKeyDown={e => e.key === 'Escape' && setEditing(null)} aria-label="New file name" style={{ flex: 1, height: '32px', fontSize: '0.83rem' }} />
+                        <button type="submit" className="btn-primary" style={{ padding: '4px 8px' }} aria-label="Save name"><Check size={13} /></button>
+                        <button type="button" className="btn-secondary" style={{ padding: '4px 8px' }} onClick={() => setEditing(null)} aria-label="Cancel rename"><X size={13} /></button>
+                      </form>
+                    ) : (
+                      <>
+                        <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{f.fileName}</div>
+                        {f.renamedBy && <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Edited by {f.renamedBy}</div>}
+                      </>
+                    )}
+                  </td>
+                  <td>
+                    <select value={f.category || 'Other'} onChange={e => changeCategory(f, e.target.value)} aria-label={`Category of ${f.fileName}`}
+                      style={{ height: '32px', fontSize: '0.78rem' }}>
+                      {categories.map(c => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                  </td>
+                  <td style={{ fontSize: '0.8rem', whiteSpace: 'nowrap' }}>{formatMoment(f.uploadedAt)}</td>
+                  <td style={{ fontSize: '0.8rem' }}>{f.uploadedBy || '—'}</td>
+                  <td style={{ fontSize: '0.8rem', whiteSpace: 'nowrap' }}>{formatSize(f.size)}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>
+                    <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
+                      <button type="button" className="btn-secondary" style={{ padding: '4px 8px' }} onClick={() => setEditing({ id: f.id, name: f.fileName })} title="Change file name" aria-label={`Rename ${f.fileName}`}><Pencil size={13} /></button>
+                      {canDownload && (
+                        <button type="button" className="btn-secondary" style={{ padding: '4px 8px' }} onClick={() => download(f)} title={`Download (inside the ${data.folder} folder)`} aria-label={`Download ${f.fileName}`}><Download size={13} /></button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Section>
+  );
+};
+
 export const ClientMasterBlock = () => {
   const canDownload = useCanDownload();
   const { showToast } = useToast();
@@ -534,6 +745,8 @@ export const ClientMasterBlock = () => {
           </Section>
 
           <Grievances key={result.clientKey} clientKey={result.clientKey} />
+
+          <DailyOperations key={`ops-${result.clientKey}`} clientKey={result.clientKey} />
         </>
       )}
       {editing && <ClientMasterEditor submission={editing} onClose={() => setEditing(null)} onSaved={afterEdit} />}

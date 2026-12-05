@@ -77,6 +77,9 @@ const employeeFields = (payType, r, settings) => {
   const { attendance: a, calc: c } = r.view;
   return [
     ['Employee', r.name], ['Employee ID', r.employeeId || ''], ['Role', r.role || ''], ['Branch', r.branch || ''],
+    // Bank details from Add User, kept as text so Excel never rounds a long account number
+    ['Bank Account Number', String(r.bank?.accountNumber || '')], ['IFSC Code', String(r.bank?.ifscCode || '')],
+    ['Bank Name & Branch', String(r.bank?.nameAndBranch || '')],
     ['Pay Type', payType], ['Net Sales', money(r.netSales)],
     ...payTypeFields(payType, r),
     ['Total Salary (calculated)', money(c.base)],

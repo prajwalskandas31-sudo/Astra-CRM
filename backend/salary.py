@@ -109,17 +109,20 @@ def payment_date(sale: dict) -> str:
 
 
 AWAITING_TELEGRAM = "Awaiting Telegram Approval"
+# The sale itself was turned down (by the Super Admin or the Telegram review group): no sale to pay on
+SALE_TURNED_DOWN = {"Rejected by Super Admin", "Rejected in Telegram Review", "Rejected", "Old Client - Declined"}
 
 
 def non_ekyc_sale(sale: dict, paid_sale_ids: set) -> bool:
-    """A sale registered in the Sale Approval block whose client has not completed e-KYC yet: a New Client
-    sale that is not closed (Paid), not turned down, and past the Telegram review. Old Clients never do e-KYC."""
+    """A New Client sale whose client has not completed e-KYC: not closed (Paid) and not turned down by the
+    Super Admin or the Telegram review. It counts from submission (also while the Telegram review is still
+    open) and also when the client declined or let the e-KYC link expire, because the payment was received.
+    Old Clients never do e-KYC."""
     if sale.get("status") in CLOSED_STATUSES or sale.get("id") in paid_sale_ids:
         return False
     if "Old Client" in (sale.get("clientType"), _info(sale).get("clientType")):
         return False
-    state = f"{sale.get('status') or ''} {sale.get('stage') or ''}".lower()
-    if "reject" in state or "declin" in state or sale.get("status") == AWAITING_TELEGRAM:
+    if sale.get("status") in SALE_TURNED_DOWN or str(sale.get("stage") or "") == "Rejected":
         return False
     return str(sale.get("eSignStatus") or "").lower() != "completed"
 
@@ -201,6 +204,9 @@ def compute(pay_type: str, date_from: str, date_to: str, non_ekyc_users: Optiona
             "userId": user["id"], "name": user.get("name", ""), "employeeId": user.get("employeeId", ""),
             "role": user.get("role", ""), "branch": branches.get(user.get("branchId"), ""),
             "userStatus": user.get("status") or "Active",
+            # For the Export all / Export per employee downloads
+            "bank": {"accountNumber": str(user.get("bankAccountNumber") or ""), "ifscCode": str(user.get("ifscCode") or ""),
+                     "nameAndBranch": str(user.get("bankNameAndBranch") or "")},
             "netSales": net, "transactions": sorted(lines_by_user.get(user["id"], []), key=lambda l: l["paymentDate"]),
             # Non-eKYC column: what this employee's sales still without e-KYC add, and whether it is counted
             "nonEkyc": {"included": user["id"] in non_ekyc_users, "netSales": _r2(non_ekyc_by_user.get(user["id"], 0.0)),

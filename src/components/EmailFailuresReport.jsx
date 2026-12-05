@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { tableSheet, writeReport } from '../lib/reportExcel';
 import { useToast } from './ToastNotification';
-import { MailX, RefreshCw, Download, CheckCircle2, AlertCircle, Clock, Search, Undo2 } from 'lucide-react';
+import { MailX, RefreshCw, Download, CheckCircle2, AlertCircle, Clock, Search, Undo2, X } from 'lucide-react';
 import {
   getEmailFailures, scanEmailBounces, markEmailFailureReviewed, unmarkEmailFailureReviewed
 } from '../services/emailService';
@@ -187,18 +187,33 @@ export const EmailFailuresReport = () => {
                 : 'The mailbox has not been checked for bounces yet.'}
             </div>
 
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
-              <select value={filter} onChange={e => setFilter(e.target.value)} style={{ width: 'auto' }}>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '12px' }}>
+              <select value={filter} onChange={e => setFilter(e.target.value)} aria-label="Follow-up status"
+                style={{ width: 'auto', height: '38px', boxSizing: 'border-box', fontSize: '0.84rem' }}>
                 {FILTERS.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
               </select>
-              <select value={source} onChange={e => setSource(e.target.value)} style={{ width: 'auto' }}>
+              <select value={source} onChange={e => setSource(e.target.value)} aria-label="Email type"
+                style={{ width: 'auto', height: '38px', boxSizing: 'border-box', fontSize: '0.84rem' }}>
                 <option value="">All emails</option>
                 {sources.map(s => <option key={s} value={s}>{s}</option>)}
               </select>
-              <div style={{ position: 'relative', flex: '1 1 220px' }}>
-                <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-                <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search client, email ID or reason"
-                  style={{ paddingLeft: '30px', width: '100%' }} />
+              <div style={{ position: 'relative', flex: '1 1 240px', minWidth: '200px' }}>
+                <Search size={14} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', pointerEvents: 'none', zIndex: 1 }} />
+                <input
+                  type="text"
+                  className="form-control"
+                  value={query}
+                  onChange={e => setQuery(e.target.value)}
+                  placeholder="Search client, email ID or reason"
+                  aria-label="Search client, email ID or reason"
+                  style={{ width: '100%', height: '38px', boxSizing: 'border-box', paddingLeft: '34px', paddingRight: query ? '32px' : '12px', fontSize: '0.84rem', margin: 0 }}
+                />
+                {query && (
+                  <button type="button" onClick={() => setQuery('')} aria-label="Clear search"
+                    style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: '2px', lineHeight: 1, zIndex: 1 }}>
+                    <X size={13} />
+                  </button>
+                )}
               </div>
             </div>
 

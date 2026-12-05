@@ -32,6 +32,41 @@ import {
 } from 'lucide-react';
 import { confirmAsync } from './ConfirmDialog';
 
+/** The bulk-upload file a lead came from ('' for leads added one by one without a file). */
+export const leadSourceFile = (lead) => lead?.sourceFileName || lead?.sourceFile || lead?.batchName || '';
+
+const pad2 = (n) => String(n).padStart(2, '0');
+const localDayKey = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+
+/** The day (YYYY-MM-DD) a lead was uploaded: its own stamp, the time in its id, or its first history entry. */
+export const leadUploadDay = (lead) => {
+  if (lead?.uploadedAt) return String(lead.uploadedAt).slice(0, 10);
+  const m = /^LD-(\d{12,14})-/.exec(String(lead?.id || ''));
+  if (m) return localDayKey(new Date(Number(m[1])));
+  const first = (lead?.history || []).find(h => h?.date);
+  return first ? String(first.date).slice(0, 10) : '';
+};
+
+/**
+ * The uploaded files, newest first, each with its lead count and first/last upload day. With a date range
+ * only the files that had leads uploaded inside it are listed.
+ */
+export const uploadedFilesInRange = (leads = [], startDate = '', endDate = '') => {
+  const files = new Map();
+  leads.forEach(l => {
+    const name = leadSourceFile(l);
+    if (!name) return;
+    const day = leadUploadDay(l);
+    if ((startDate || endDate) && (!day || (startDate && day < startDate) || (endDate && day > endDate))) return;
+    const f = files.get(name) || { name, count: 0, firstDay: '', lastDay: '' };
+    f.count += 1;
+    if (day && (!f.firstDay || day < f.firstDay)) f.firstDay = day;
+    if (day && (!f.lastDay || day > f.lastDay)) f.lastDay = day;
+    files.set(name, f);
+  });
+  return [...files.values()].sort((a, b) => (b.lastDay || '').localeCompare(a.lastDay || '') || a.name.localeCompare(b.name));
+};
+
 export const LeadSummarySuperAdmin = () => {
   const {
     simulatedRole,
@@ -61,6 +96,9 @@ export const LeadSummarySuperAdmin = () => {
   const [selectedLanguageFilter, setSelectedLanguageFilter] = useState('ALL');
   const [selectedDispositionFilter, setSelectedDispositionFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  // Uploaded File filter: the leads of one bulk-upload file (the date range limits which files are listed)
+  const [selectedFileFilter, setSelectedFileFilter] = useState('ALL');
+  const [pickedLeadIds, setPickedLeadIds] = useState([]);
 
   // Pagination & Density
   const [pageSize, setPageSize] = useState(10);
@@ -175,9 +213,28 @@ export const LeadSummarySuperAdmin = () => {
     return Array.from(langs);
   }, [leads]);
 
+  const uploadedFiles = useMemo(
+    () => uploadedFilesInRange(leads, startDateFilter, endDateFilter),
+    [leads, startDateFilter, endDateFilter]
+  );
+
+  // A file picked earlier but no longer in the list (dates changed, file deleted) is let go
+  useEffect(() => {
+    if (selectedFileFilter !== 'ALL' && !uploadedFiles.some(f => f.name === selectedFileFilter)) setSelectedFileFilter('ALL');
+  }, [uploadedFiles, selectedFileFilter]);
+
+  useEffect(() => { setPickedLeadIds([]); }, [selectedFileFilter]);
+
   // All leads combined with assignment history filtering
   const filteredLeads = useMemo(() => {
     return leads.filter(lead => {
+      if (selectedFileFilter !== 'ALL') {
+        if (leadSourceFile(lead) !== selectedFileFilter) return false;
+        // The date range picks the leads uploaded on those days from this file
+        const day = leadUploadDay(lead);
+        if (startDateFilter && day && day < startDateFilter) return false;
+        if (endDateFilter && day && day > endDateFilter) return false;
+      }
       if (selectedUserFilter !== 'ALL') {
         const targetUserObj = users.find(u => u.id === selectedUserFilter);
         const matchId = lead.assignedToId === selectedUserFilter || lead.assigned_user_id === selectedUserFilter;
@@ -187,8 +244,8 @@ export const LeadSummarySuperAdmin = () => {
       if (selectedLanguageFilter !== 'ALL' && lead.language?.toLowerCase() !== selectedLanguageFilter.toLowerCase()) return false;
       if (selectedDispositionFilter !== 'ALL' && lead.disposition !== selectedDispositionFilter) return false;
       
-      // Date Range Filter
-      if (startDateFilter || endDateFilter) {
+      // Date Range Filter (with a file chosen, it was applied to the upload day above)
+      if (selectedFileFilter === 'ALL' && (startDateFilter || endDateFilter)) {
         const dates = [];
         if (lead.assignedDate) dates.push(lead.assignedDate);
         if (lead.date) dates.push(lead.date);
@@ -212,7 +269,18 @@ export const LeadSummarySuperAdmin = () => {
       }
       return true;
     });
-  }, [leads, selectedUserFilter, selectedLanguageFilter, selectedDispositionFilter, startDateFilter, endDateFilter, searchQuery]);
+  }, [leads, selectedUserFilter, selectedLanguageFilter, selectedDispositionFilter, startDateFilter, endDateFilter, searchQuery, selectedFileFilter]);
+
+  // Assignment Instance Files of the chosen uploaded file only
+  const visibleInstances = useMemo(() => {
+    if (selectedFileFilter === 'ALL') return assignmentInstances;
+    const fileLeadIds = new Set(leads.filter(l => leadSourceFile(l) === selectedFileFilter).map(l => l.id));
+    return assignmentInstances.filter(inst => {
+      const name = inst.sourceFileName || inst.sourceFile || inst.batchName;
+      if (name) return name === selectedFileFilter;
+      return (inst.leadIds || []).some(id => fileLeadIds.has(id));
+    });
+  }, [assignmentInstances, leads, selectedFileFilter]);
 
   // Paginated Leads
   const totalPages = Math.ceil(filteredLeads.length / pageSize) || 1;
@@ -229,10 +297,11 @@ export const LeadSummarySuperAdmin = () => {
   };
 
   const toggleSelectAllInstances = () => {
-    if (selectedInstanceIds.length === assignmentInstances.length) {
-      setSelectedInstanceIds([]);
+    const ids = visibleInstances.map(i => i.id);
+    if (ids.length > 0 && ids.every(id => selectedInstanceIds.includes(id))) {
+      setSelectedInstanceIds(prev => prev.filter(id => !ids.includes(id)));
     } else {
-      setSelectedInstanceIds(assignmentInstances.map(i => i.id));
+      setSelectedInstanceIds(prev => [...new Set([...prev, ...ids])]);
     }
   };
 
@@ -293,6 +362,7 @@ export const LeadSummarySuperAdmin = () => {
     const targetUser = users.find(u => u.id === granularTargetUserId);
     addToast(`Reassigned ${selectedGranularLeadIds.length} lead(s) to ${targetUser?.name}`, 'success');
     setSelectedGranularLeadIds([]);
+    setPickedLeadIds([]);
     setShowGranularReassignModal(false);
   };
 
@@ -853,6 +923,28 @@ export const LeadSummarySuperAdmin = () => {
             />
           </div>
 
+          {/* Uploaded File: the files uploaded within the From / To dates */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+            <label htmlFor="lead-summary-file-filter" style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '0.07em', textTransform: 'uppercase', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+              <FileSpreadsheet size={11} /> Uploaded File
+            </label>
+            <select
+              id="lead-summary-file-filter"
+              className="form-select"
+              value={selectedFileFilter}
+              onChange={(e) => { setSelectedFileFilter(e.target.value); setCurrentPage(1); }}
+              style={{ fontSize: '0.82rem', width: '100%', fontWeight: selectedFileFilter !== 'ALL' ? 600 : 400 }}
+              title={startDateFilter || endDateFilter ? 'Files uploaded between the From and To dates' : 'Every uploaded file'}
+            >
+              <option value="ALL">{uploadedFiles.length ? `All Files (${uploadedFiles.length})` : (startDateFilter || endDateFilter ? 'No file uploaded in these dates' : 'No uploaded files')}</option>
+              {uploadedFiles.map(f => (
+                <option key={f.name} value={f.name}>
+                  {f.name} · {f.count} lead{f.count === 1 ? '' : 's'}{f.lastDay ? ` · ${f.firstDay === f.lastDay ? f.lastDay : `${f.firstDay} to ${f.lastDay}`}` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
           {/* Language Filter */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
             <label style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '0.07em', textTransform: 'uppercase', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
@@ -908,6 +1000,30 @@ export const LeadSummarySuperAdmin = () => {
           </div>
         </div>
 
+        {selectedFileFilter !== 'ALL' && (
+          <FileLeadsPanel
+            fileName={selectedFileFilter}
+            leads={filteredLeads}
+            pageLeads={paginatedLeads}
+            page={currentPage}
+            totalPages={totalPages}
+            setPage={setCurrentPage}
+            dateRange={[startDateFilter, endDateFilter]}
+            picked={pickedLeadIds}
+            setPicked={setPickedLeadIds}
+            onReassign={() => { setSelectedGranularLeadIds(pickedLeadIds); setGranularTargetUserId(''); setShowGranularReassignModal(true); }}
+            onDelete={async () => {
+              if (!pickedLeadIds.length) return;
+              if (await confirmAsync(`Permanently delete ${pickedLeadIds.length} selected lead(s) from '${selectedFileFilter}'?`, { danger: true, confirmLabel: 'Delete' })) {
+                granularDeleteLeads(pickedLeadIds);
+                addToast(`Deleted ${pickedLeadIds.length} lead(s)`, 'success');
+                setPickedLeadIds([]);
+              }
+            }}
+            onClear={() => setSelectedFileFilter('ALL')}
+          />
+        )}
+
         {/* File Level Batch Operations Toolbar */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'linear-gradient(135deg, rgba(110, 86, 207, 0.06) 0%, rgba(59, 130, 246, 0.04) 100%)', padding: '0.7rem 1rem', borderRadius: '10px', border: '1px solid rgba(110, 86, 207, 0.2)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
@@ -916,7 +1032,9 @@ export const LeadSummarySuperAdmin = () => {
             </div>
             <div>
               <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)' }}>Assignment Instance Files</span>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginLeft: '0.5rem' }}>({assignmentInstances.length} total)</span>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginLeft: '0.5rem' }}>
+                ({selectedFileFilter === 'ALL' ? `${assignmentInstances.length} total` : `${visibleInstances.length} of ${assignmentInstances.length} for this file`})
+              </span>
             </div>
             {selectedInstanceIds.length > 0 && (
               <span className="badge badge-purple">
@@ -947,7 +1065,7 @@ export const LeadSummarySuperAdmin = () => {
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                     <input
                       type="checkbox"
-                      checked={selectedInstanceIds.length === assignmentInstances.length && assignmentInstances.length > 0}
+                      checked={visibleInstances.length > 0 && visibleInstances.every(i => selectedInstanceIds.includes(i.id))}
                       onChange={toggleSelectAllInstances}
                       title="Select all assignment instance files"
                       aria-label="Select all"
@@ -965,7 +1083,7 @@ export const LeadSummarySuperAdmin = () => {
               </tr>
             </thead>
             <tbody>
-              {assignmentInstances.map(inst => {
+              {visibleInstances.map(inst => {
                 const instLeads = leads.filter(l => {
                   const matchesUser = (l.assignedToId === inst.assignedToId || l.assigned_user_id === inst.assignedToId);
                   if (inst.leadIds && inst.leadIds.length > 0) {
@@ -1390,6 +1508,84 @@ export const LeadSummarySuperAdmin = () => {
         </div>
       )}
 
+    </div>
+  );
+};
+
+/** The leads of one uploaded file (within the chosen dates): view them, tick some or all, reassign or delete. */
+const FileLeadsPanel = ({ fileName, leads, pageLeads, page, totalPages, setPage, dateRange, picked, setPicked, onReassign, onDelete, onClear }) => {
+  const [from, to] = dateRange;
+  const allPicked = leads.length > 0 && leads.every(l => picked.includes(l.id));
+  const toggle = (id) => setPicked(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  const th = { fontSize: '0.68rem', letterSpacing: '0.07em', textTransform: 'uppercase', fontWeight: 700, color: 'var(--text-muted)', padding: '0.6rem 0.75rem', whiteSpace: 'nowrap' };
+  const td = { padding: '0.6rem 0.75rem', fontSize: '0.8rem', verticalAlign: 'middle' };
+  return (
+    <div style={{ border: '1px solid rgba(110, 86, 207, 0.25)', borderRadius: '10px', padding: '0.85rem 1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', minWidth: 0 }}>
+          <FileSpreadsheet size={15} style={{ color: '#818cf8', flexShrink: 0 }} />
+          <strong style={{ fontSize: '0.86rem', color: 'var(--text-main)', overflowWrap: 'anywhere' }}>{fileName}</strong>
+          <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+            {leads.length} lead{leads.length === 1 ? '' : 's'}{from || to ? ` uploaded ${from || 'from the start'} to ${to || 'today'}` : ''}
+          </span>
+          {picked.length > 0 && <span className="badge badge-purple">{picked.length} selected</span>}
+        </div>
+        <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-sm btn-secondary" disabled={!leads.length} onClick={() => setPicked(allPicked ? [] : leads.map(l => l.id))} style={{ fontSize: '0.76rem' }}>
+            {allPicked ? 'Clear selection' : `Select all ${leads.length}`}
+          </button>
+          <button type="button" className="btn btn-sm btn-primary" disabled={!picked.length} onClick={onReassign} style={{ fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+            <UserCheck size={13} /> Reassign Selected
+          </button>
+          <button type="button" className="btn btn-sm btn-danger" disabled={!picked.length} onClick={onDelete} style={{ fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+            <Trash2 size={13} /> Delete Selected
+          </button>
+          <button type="button" className="btn btn-sm btn-secondary" onClick={onClear} style={{ fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }} aria-label="Show all files">
+            <X size={13} /> All files
+          </button>
+        </div>
+      </div>
+      <div className="table-container">
+        <table className="table" style={{ fontSize: '0.82rem' }}>
+          <thead>
+            <tr>
+              <th style={{ ...th, width: '40px', textAlign: 'center' }}>
+                <input type="checkbox" checked={allPicked} onChange={() => setPicked(allPicked ? [] : leads.map(l => l.id))} aria-label="Select every lead of this file" />
+              </th>
+              <th style={th}>Lead</th>
+              <th style={th}>Phone</th>
+              <th style={th}>Language</th>
+              <th style={th}>Assigned To</th>
+              <th style={th}>Disposition</th>
+              <th style={th}>Uploaded</th>
+            </tr>
+          </thead>
+          <tbody>
+            {pageLeads.length === 0 ? (
+              <tr><td colSpan={7} style={{ ...td, textAlign: 'center', color: 'var(--text-muted)', padding: '1.25rem' }}>No lead of this file matches the filters.</td></tr>
+            ) : pageLeads.map(l => (
+              <tr key={l.id} style={{ background: picked.includes(l.id) ? 'rgba(110, 86, 207, 0.08)' : 'transparent' }}>
+                <td style={{ ...td, textAlign: 'center' }}>
+                  <input type="checkbox" checked={picked.includes(l.id)} onChange={() => toggle(l.id)} aria-label={`Select ${l.contactPerson || l.clientName || l.id}`} />
+                </td>
+                <td style={td}><div style={{ fontWeight: 600 }}>{l.contactPerson || l.clientName || '—'}</div><div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontFamily: 'monospace' }}>{l.id}</div></td>
+                <td style={td}>{l.phone || '—'}</td>
+                <td style={td}>{l.language || '—'}</td>
+                <td style={td}>{l.assignedToName || 'Unassigned'}</td>
+                <td style={td}>{l.disposition || '—'}</td>
+                <td style={{ ...td, fontFamily: 'monospace', whiteSpace: 'nowrap' }}>{leadUploadDay(l) || '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {totalPages > 1 && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '0.5rem', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+          <button type="button" className="btn btn-sm btn-secondary" disabled={page <= 1} onClick={() => setPage(page - 1)} aria-label="Previous page"><ChevronLeft size={13} /></button>
+          Page {page} of {totalPages}
+          <button type="button" className="btn btn-sm btn-secondary" disabled={page >= totalPages} onClick={() => setPage(page + 1)} aria-label="Next page"><ChevronRight size={13} /></button>
+        </div>
+      )}
     </div>
   );
 };

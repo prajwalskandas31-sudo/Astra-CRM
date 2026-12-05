@@ -1090,6 +1090,23 @@ button.ekyc-light:disabled {
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 14px;
+  align-items: center;
+}
+
+.paid-date-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.paid-date-field input {
+  height: 36px;
+  font-size: 0.8rem;
+  padding: 6px 8px;
+  box-sizing: border-box;
 }
 
 .paid-service-tabs {
