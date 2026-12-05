@@ -376,7 +376,14 @@ export const ClientInformationModal = ({
   const submitLock = clientInfoLock(lead, sales, paidClients);
   const reviewLocked = submitLock.kind === 'review';
   const formLocked = reviewLocked || (!!submitLock.kind && formData.clientType !== OLD_CLIENT);
-  const sendBlocked = panBlocked || formLocked || sending;
+  // Old Client: the Maximum Allowable Payment is the Gross Sales limit in Settings less what the client already
+  // paid. This payment's Gross Sales may not go over it; nothing can be sent until it is corrected.
+  const oldClientCap = formData.clientType === OLD_CLIENT && limitAppliesTo(formData.clientCategory)
+    ? Math.max(0, Math.round(((financialSettings?.maxGrossSales || 200000) - alreadyPaid) * 100) / 100)
+    : null;
+  const overOldClientCap = oldClientCap !== null && (parseFloat(formData.grossSales) || 0) > oldClientCap;
+  const OLD_CLIENT_CAP_MESSAGE = 'The Gross Sales is above the Maximum Allowable Payment for this client. Contact the Super Admin; nothing can be sent until the amount is corrected.';
+  const sendBlocked = panBlocked || formLocked || sending || overOldClientCap;
 
   if (!isOpen) return null;
 
@@ -580,6 +587,13 @@ export const ClientInformationModal = ({
     // A New Client whose PAN is already on file cannot be sent at all
     if (panBlocked) {
       showToast(PAN_BLOCKED_MESSAGE, 'error');
+      return;
+    }
+
+    // An Old Client payment above the Maximum Allowable Payment cannot be sent
+    if (overOldClientCap) {
+      setFieldErrors(prev => ({ ...prev, grossSales: 'Above the Maximum Allowable Payment' }));
+      showToast(OLD_CLIENT_CAP_MESSAGE, 'error');
       return;
     }
 
@@ -1000,6 +1014,32 @@ export const ClientInformationModal = ({
                       {panLookup}
                     </span>
                   )}
+                  {oldClientCap !== null && (() => {
+                    const inr = (n) => n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+                    const maxLimit = financialSettings?.maxGrossSales || 200000;
+                    const gross = parseFloat(formData.grossSales) || 0;
+                    return (
+                      <div
+                        data-testid="old-client-max-allowable"
+                        style={{
+                          marginTop: '6px', padding: '7px 10px', borderRadius: 'var(--radius-sm)',
+                          background: overOldClientCap ? 'rgba(239, 68, 68, 0.08)' : 'rgba(16, 185, 129, 0.08)',
+                          border: `1px solid ${overOldClientCap ? 'rgba(239, 68, 68, 0.4)' : 'rgba(16, 185, 129, 0.28)'}`
+                        }}
+                      >
+                        <div style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-muted)' }}>Maximum Allowable Payment</div>
+                        <div style={{ fontSize: '0.92rem', fontWeight: 700, color: overOldClientCap ? '#ef4444' : '#10b981' }}>₹ {inr(oldClientCap)}</div>
+                        <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                          Limit in Settings ₹{inr(maxLimit)} − already paid ₹{inr(alreadyPaid)}
+                        </div>
+                        {overOldClientCap && (
+                          <div role="alert" style={{ fontSize: '0.74rem', color: '#ef4444', fontWeight: 700, marginTop: '4px' }}>
+                            ⚠️ Gross Sales ₹{inr(gross)} is above this limit. Contact the Super Admin. Nothing can be sent until the amount is corrected.
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <fieldset disabled={panBlocked || formLocked} style={{ display: 'contents', border: 0, margin: 0, padding: 0, minWidth: 0 }}>
@@ -1403,7 +1443,7 @@ export const ClientInformationModal = ({
                 <div className="form-group" style={{ margin: 0 }}>
                   <label style={{ fontSize: '0.78rem', fontWeight: 600, marginBottom: '5px', display: 'flex', justifyContent: 'space-between' }}>
                     <span>Gross Sales (A) ₹ <span style={{ color: '#ef4444' }}>*</span></span>
-                    {fieldErrors.grossSales && <span style={{ color: '#ef4444', fontSize: '0.72rem' }}>{fieldErrors.grossSales}</span>}
+                    {(fieldErrors.grossSales || overOldClientCap) && <span style={{ color: '#ef4444', fontSize: '0.72rem' }}>{fieldErrors.grossSales || 'Above the Maximum Allowable Payment'}</span>}
                   </label>
                   <div style={{ position: 'relative' }}>
                     <span style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', fontSize: '0.84rem', fontWeight: 600 }}>₹</span>
@@ -1413,12 +1453,12 @@ export const ClientInformationModal = ({
                       readOnly
                       title="Filled from the Mode of Payment"
                       placeholder="Enter the Mode of Payment"
-                      className={fieldErrors.grossSales ? 'client-form-input-error' : ''}
+                      className={fieldErrors.grossSales || overOldClientCap ? 'client-form-input-error' : ''}
                       style={{
                         width: '100%',
                         padding: '8px 12px 8px 24px',
                         fontSize: '0.84rem',
-                        borderColor: fieldErrors.grossSales ? '#ef4444' : undefined
+                        borderColor: fieldErrors.grossSales || overOldClientCap ? '#ef4444' : undefined
                       }}
                     />
                   </div>
@@ -1776,7 +1816,7 @@ export const ClientInformationModal = ({
                 type="submit" 
                 className="btn-primary" 
                 disabled={sendBlocked}
-                title={formLocked ? submitLock.message : panBlocked ? PAN_BLOCKED_MESSAGE : undefined}
+                title={formLocked ? submitLock.message : panBlocked ? PAN_BLOCKED_MESSAGE : overOldClientCap ? OLD_CLIENT_CAP_MESSAGE : undefined}
                 style={{
                   opacity: sendBlocked ? 0.5 : 1,
                   cursor: sendBlocked ? 'not-allowed' : 'pointer',

@@ -5,7 +5,7 @@ import {
   LayoutDashboard, Users, Shield, TrendingUp, CheckCircle, Sliders, Layers, Command, Upload, PieChart, Key, History,
   FileSignature, BadgeIndianRupee, Send, Building2, FileText, GitBranch, Mail, Activity, ShieldCheck, Contact, Wallet,
   Tags, Receipt, BookOpen, ClipboardList, ScrollText, Cloud, ShieldAlert, NotebookPen, Settings, BarChart3, Scale,
-  ChevronDown, ChevronRight, Shuffle, PackagePlus, MailCheck, PhoneCall, CalendarCheck, FileSpreadsheet, Briefcase
+  ChevronDown, ChevronRight, Shuffle, PackagePlus, MailCheck, PhoneCall, CalendarCheck, FileSpreadsheet, Briefcase, ServerCog
 } from 'lucide-react';
 
 /** The sub-blocks of Team Performance Tracking, each opened on its own from the sidebar. */
@@ -22,7 +22,7 @@ export const QUICK_ACCESS_ONLY_PAGES = [
 ];
 
 /**
- * The sidebar: stand-alone blocks plus four parent blocks (Leads, Reports, Compliance, Settings).
+ * The sidebar: stand-alone blocks plus parent blocks (Leads, Service Management, Reports, Compliance, Settings).
  * Each child keeps its own Feature Access id, so a parent shows only the children the user may open
  * and disappears when there are none.
  */
@@ -39,26 +39,30 @@ export const buildNavTree = ({ pendingSalesCount = 0, pendingRequestsCount = 0, 
       }
     ]
   },
-  { id: 'lead-history', label: 'Lead History', icon: History },
   {
     group: 'leads', label: 'Leads', icon: Upload,
     children: [
       { id: 'my-workspace', label: 'My Workspace', icon: Briefcase },
       { id: 'lead-upload', label: 'Lead Upload & Reports', icon: Upload },
       { id: 'lead-summary', label: 'Lead Summary', icon: PieChart, badge: pendingRequestsCount || null },
-      { id: 'lead-reassignment', label: 'Lead Re-assignment', icon: Shuffle }
+      { id: 'lead-reassignment', label: 'Lead Re-assignment', icon: Shuffle },
+      { id: 'lead-history', label: 'Lead History', icon: History }
     ]
   },
   { id: 'sale-approvals', label: 'Sale Approvals', icon: CheckCircle, badge: pendingSalesCount || null },
   { id: 'esign-block', label: 'E-Sign Block', icon: FileSignature, badge: eSignCount || null },
-  { id: 'paid-block', label: 'Paid', icon: BadgeIndianRupee },
-  { id: 'send-welcome-kit', label: 'Send Welcome Kit', icon: MailCheck },
-  { id: 'extended-service', label: 'Extended Service Block', icon: PackagePlus },
   { id: 'kra-block', label: 'KRA Block', icon: ShieldCheck },
-  { id: 'telegram-control', label: 'Telegram Control Block', icon: Send },
+  {
+    group: 'service-management', label: 'Service Management', icon: ServerCog,
+    children: [
+      { id: 'extended-service', label: 'Extended Service Block', icon: PackagePlus },
+      { id: 'telegram-control', label: 'Telegram Control Block', icon: Send }
+    ]
+  },
   {
     group: 'reports', label: 'Reports', icon: BarChart3,
     children: [
+      { id: 'paid-block', label: 'Paid', icon: BadgeIndianRupee },
       { id: 'salary-block', label: 'Salary Block', icon: Wallet },
       { id: 'payslip-block', label: 'Pay Slip', icon: FileSpreadsheet },
       { id: 'client-master', label: 'Client MASTER', icon: Contact },
@@ -73,7 +77,8 @@ export const buildNavTree = ({ pendingSalesCount = 0, pendingRequestsCount = 0, 
       { id: 'audit-reports', label: 'Audit Report Blocks', icon: ClipboardList },
       { id: 'ra-periodic-report', label: 'RA Periodic Report Block', icon: ScrollText },
       { id: 'ra-compliance', label: 'RA Monthly Compliance Tracker', icon: ShieldAlert },
-      { id: 'annexure-a-saas', label: 'Annexure A for SaaS Reporting', icon: Cloud }
+      { id: 'annexure-a-saas', label: 'Annexure A for SaaS Reporting', icon: Cloud },
+      { id: 'send-welcome-kit', label: 'Send Welcome Kit', icon: MailCheck }
     ]
   },
   {

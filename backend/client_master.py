@@ -2,7 +2,9 @@
 
 Shows what was entered on the Client Information Page (every submission, newest first), when the
 Leegality agreement was signed, the invoices emailed to the client (downloadable), and the client's
-grievance files: up to 10 uploads per client per day, renamable, filterable by upload date.
+grievance files: up to 10 uploads per client per day, renamable, filterable by upload date; and the
+Daily Operations files (documents, call recordings, WhatsApp backups...): up to 10 per client per day,
+downloaded as a ZIP whose folder is named after the client's PAN.
 A submission's details can be edited here once the user re-enters their own login password.
 
 The search runs here, over every team's records, because a browser only holds its own team's.
@@ -10,7 +12,9 @@ Who may use it is the "client-master" feature in the Feature Access Block (Super
 default), checked on every request.
 """
 import base64
+import io
 import re
+import zipfile
 from urllib.parse import quote
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -898,3 +902,198 @@ def download_grievance(file_id: str, current_user: dict = Depends(require_access
         raise HTTPException(status_code=500, detail=f"The contents of {meta['fileName']} are missing.")
     return Response(content=base64.b64decode(stored["data"]), media_type=meta.get("contentType") or "application/octet-stream",
                     headers=_attachment(meta["fileName"]))
+
+
+# ==========================================
+# Daily Operations
+# ==========================================
+# Up to 10 files per client per day (documents, call recordings, WhatsApp backups, anything else).
+# A download is a ZIP with one folder named after the client's PAN (mobile number if no PAN), the files inside.
+DAILY_OPS = "clientDailyOps"           # file details; server-only (not in sync.POLICIES)
+DAILY_OPS_FILES = "clientDailyOpsFiles"  # file contents, apart so listing never loads them
+DAILY_OPS_MAX_FILE_BYTES = 15 * 1024 * 1024   # base64 of 15 MB stays under nginx's 25 MB request limit
+DAILY_OPS_MAX_ZIP_BYTES = 150 * 1024 * 1024   # one download at most; narrow the dates for more
+DAILY_OPS_CATEGORIES = ("Document", "Call Recording", "WhatsApp Backup", "Other")
+_RECORDING_EXT = {".mp3", ".wav", ".m4a", ".aac", ".amr", ".ogg", ".opus", ".3gp", ".wma", ".flac"}
+_WHATSAPP_EXT = {".crypt12", ".crypt14", ".crypt15", ".db"}
+_DOCUMENT_EXT = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".txt", ".png", ".jpg", ".jpeg", ".ppt", ".pptx", ".rtf", ".odt"}
+
+
+def daily_ops_category(file_name: str, chosen: str = "") -> str:
+    """The category picked by the user, else one guessed from the file name."""
+    if chosen in DAILY_OPS_CATEGORIES:
+        return chosen
+    name = (file_name or "").lower()
+    ext = _extension(name).lower()
+    if ext in _RECORDING_EXT:
+        return "Call Recording"
+    if "whatsapp" in name or "msgstore" in name or ext in _WHATSAPP_EXT:
+        return "WhatsApp Backup"
+    if ext in _DOCUMENT_EXT:
+        return "Document"
+    return "Other"
+
+
+def _folder_name(key: str) -> str:
+    """'PAN:ABCDE1234F' -> 'ABCDE1234F'; a client without a PAN gets their mobile number."""
+    return key.split(":", 1)[1]
+
+
+def _ops_view(meta: dict) -> dict:
+    return {k: meta.get(k) for k in ("id", "fileName", "category", "contentType", "size", "uploadedAt", "uploadDate",
+                                     "uploadedBy", "renamedBy", "renamedAt")}
+
+
+def _ops_for_client(key: str) -> list:
+    return [g for g in store.containing(DAILY_OPS, key) if g.get("clientKey") == key]
+
+
+def _check_range(date_from: str, date_to: str) -> None:
+    for value in (date_from, date_to):
+        if value and not DATE_RE.fullmatch(value):
+            raise HTTPException(status_code=400, detail="Dates must be YYYY-MM-DD.")
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(status_code=400, detail="The From date is after the To date.")
+
+
+def _in_range(files: list, date_from: str, date_to: str) -> list:
+    return [g for g in files if (not date_from or g["uploadDate"] >= date_from) and (not date_to or g["uploadDate"] <= date_to)]
+
+
+class DailyOpsUpload(BaseModel):
+    clientKey: str
+    fileName: str
+    category: Optional[str] = ""
+    contentType: Optional[str] = ""
+    dataBase64: str
+
+
+@router.get("/daily-ops")
+def list_daily_ops(clientKey: str = Query(..., max_length=30), dateFrom: str = Query("", alias="from", max_length=10),
+                   dateTo: str = Query("", alias="to", max_length=10), current_user: dict = Depends(require_access)):
+    key = _client_key(clientKey)
+    _check_range(dateFrom, dateTo)
+    files = _ops_for_client(key)
+    today = _today()
+    shown = sorted(_in_range(files, dateFrom, dateTo), key=lambda g: g["uploadedAt"], reverse=True)
+    return {"files": [_ops_view(g) for g in shown], "total": len(files),
+            "uploadedToday": sum(1 for g in files if g["uploadDate"] == today),
+            "maxPerDay": MAX_FILES_PER_DAY, "maxFileBytes": DAILY_OPS_MAX_FILE_BYTES, "today": today,
+            "folder": _folder_name(key), "categories": list(DAILY_OPS_CATEGORIES)}
+
+
+@router.post("/daily-ops")
+def upload_daily_ops(req: DailyOpsUpload, current_user: dict = Depends(require_access)):
+    key = _client_key(req.clientKey)
+    name = _safe_name(req.fileName)
+    if not name:
+        raise HTTPException(status_code=400, detail="The file needs a name.")
+    limit_mb = DAILY_OPS_MAX_FILE_BYTES // (1024 * 1024)
+    raw = (req.dataBase64 or "").strip()
+    if len(raw) > (DAILY_OPS_MAX_FILE_BYTES * 4) // 3 + 8:
+        raise HTTPException(status_code=413, detail=f"Each file can be at most {limit_mb} MB.")
+    try:
+        content = base64.b64decode(raw, validate=True)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="The file could not be read (invalid base64).")
+    if not content:
+        raise HTTPException(status_code=400, detail="The file is empty.")
+    if len(content) > DAILY_OPS_MAX_FILE_BYTES:
+        raise HTTPException(status_code=413, detail=f"Each file can be at most {limit_mb} MB.")
+
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(IST).strftime("%Y-%m-%d")
+    file_id = f"dop-{secrets.token_hex(12)}"
+    meta = {"id": file_id, "clientKey": key, "fileName": name, "category": daily_ops_category(name, req.category or ""),
+            "contentType": (req.contentType or "")[:100], "size": len(content), "uploadedAt": now.isoformat(),
+            "uploadDate": today, "uploadedBy": current_user.get("name") or "", "uploadedById": current_user["id"]}
+    # Counted and written in one transaction (it holds the write lock), so two uploads at once cannot both be the 10th
+    with store.transaction():
+        if sum(1 for g in _ops_for_client(key) if g["uploadDate"] == today) >= MAX_FILES_PER_DAY:
+            raise HTTPException(status_code=429, detail=f"{MAX_FILES_PER_DAY} Daily Operations files have already been uploaded for this client today. Upload more tomorrow.")
+        store.put(DAILY_OPS_FILES, file_id, {"id": file_id, "data": base64.b64encode(content).decode("ascii")})
+        store.put(DAILY_OPS, file_id, meta)
+    return _ops_view(meta)
+
+
+def _ops_or_404(file_id: str) -> dict:
+    meta = store.get(DAILY_OPS, file_id) if re.fullmatch(r"dop-[0-9a-f]{24}", file_id or "") else None
+    if not meta:
+        raise HTTPException(status_code=404, detail="Daily Operations file not found.")
+    return meta
+
+
+class DailyOpsRename(BaseModel):
+    fileName: Optional[str] = None
+    category: Optional[str] = None
+
+
+@router.patch("/daily-ops/{file_id}")
+def rename_daily_ops(file_id: str, req: DailyOpsRename, current_user: dict = Depends(require_access)):
+    with store.transaction():
+        meta = _ops_or_404(file_id)
+        if req.fileName is not None:
+            name = _safe_name(req.fileName)
+            if not name:
+                raise HTTPException(status_code=400, detail="Enter a file name.")
+            ext = _extension(meta["fileName"])
+            if ext and _extension(name).lower() != ext.lower():
+                name = _safe_name(name + ext)  # keep the file type, so it still opens after download
+            meta["fileName"] = name
+        if req.category is not None:
+            if req.category not in DAILY_OPS_CATEGORIES:
+                raise HTTPException(status_code=400, detail=f"Category must be one of: {', '.join(DAILY_OPS_CATEGORIES)}.")
+            meta["category"] = req.category
+        meta.update(renamedBy=current_user.get("name") or "", renamedAt=datetime.now(timezone.utc).isoformat())
+        store.put(DAILY_OPS, file_id, meta)
+    return _ops_view(meta)
+
+
+def _zip_in_folder(folder: str, metas: list) -> bytes:
+    """A ZIP holding one folder named after the client; same-named files get ' (2)', ' (3)' added."""
+    buf = io.BytesIO()
+    used = set()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for meta in metas:
+            stored = store.get(DAILY_OPS_FILES, meta["id"]) or {}
+            if not stored.get("data"):
+                continue
+            base, ext = meta["fileName"][: len(meta["fileName"]) - len(_extension(meta["fileName"]))], _extension(meta["fileName"])
+            name, n = meta["fileName"], 1
+            while name.lower() in used:
+                n += 1
+                name = f"{base} ({n}){ext}"
+            used.add(name.lower())
+            zf.writestr(f"{folder}/{name}", base64.b64decode(stored["data"]))
+    return buf.getvalue()
+
+
+@router.get("/daily-ops/{file_id}/file")
+def download_daily_ops(file_id: str, current_user: dict = Depends(require_access)):
+    """One file, inside the client's PAN folder."""
+    ensure_can_download(current_user)
+    meta = _ops_or_404(file_id)
+    if not (store.get(DAILY_OPS_FILES, file_id) or {}).get("data"):
+        raise HTTPException(status_code=500, detail=f"The contents of {meta['fileName']} are missing.")
+    folder = _folder_name(meta["clientKey"])
+    stem = meta["fileName"][: len(meta["fileName"]) - len(_extension(meta["fileName"]))] or "file"
+    return Response(content=_zip_in_folder(folder, [meta]), media_type="application/zip",
+                    headers=_attachment(_safe_name(f"{folder} - {stem}.zip")))
+
+
+@router.get("/daily-ops-zip")
+def download_daily_ops_zip(clientKey: str = Query(..., max_length=30), dateFrom: str = Query("", alias="from", max_length=10),
+                           dateTo: str = Query("", alias="to", max_length=10), current_user: dict = Depends(require_access)):
+    """Every file of the client uploaded in the dates (all of them without dates), in the client's PAN folder."""
+    ensure_can_download(current_user)
+    key = _client_key(clientKey)
+    _check_range(dateFrom, dateTo)
+    metas = sorted(_in_range(_ops_for_client(key), dateFrom, dateTo), key=lambda g: g["uploadedAt"])
+    if not metas:
+        raise HTTPException(status_code=404, detail="No Daily Operations files in these dates.")
+    if sum(int(m.get("size") or 0) for m in metas) > DAILY_OPS_MAX_ZIP_BYTES:
+        raise HTTPException(status_code=413, detail=f"These files are over {DAILY_OPS_MAX_ZIP_BYTES // (1024 * 1024)} MB together. Pick fewer dates and download in parts.")
+    folder = _folder_name(key)
+    span = f" {dateFrom or 'start'} to {dateTo or _today()}" if dateFrom or dateTo else ""
+    return Response(content=_zip_in_folder(folder, metas), media_type="application/zip",
+                    headers=_attachment(_safe_name(f"{folder}{span}.zip")))

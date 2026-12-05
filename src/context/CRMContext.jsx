@@ -2672,6 +2672,7 @@ export const CRMProvider = ({ children }) => {
         sourceFileName: leadSource,
         sourceFile: leadSource,
         batchName: leadSource,
+        uploadedAt: todayStr,
         disposition: 'New Lead', // Default status per Block 2 specification
         dispositionScheduledAt: '',
         value: ld.value || '₹4,00,000',

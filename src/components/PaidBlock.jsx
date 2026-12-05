@@ -1,6 +1,8 @@
 import React, { useState, useMemo } from 'react';
+import * as XLSX from 'xlsx';
 import { useCRM } from '../context/CRMContext';
-import { useToast } from './ToastNotification';
+import { tableSheet, writeReport } from '../lib/reportExcel';
+import { useCanDownload } from '../lib/downloadAccess';
 import { SERVICE_TENURES, normalizeTenure } from './ClientInformationModal';
 import {
   getTenureProgress,
@@ -22,9 +24,8 @@ import {
   Phone,
   Mail,
   Layers,
-  Trash2
+  Download
 } from 'lucide-react';
-import { confirmAsync } from './ConfirmDialog';
 
 const STATUS_FILTERS = ['All', 'Active', 'Expiring Soon', PAID_STATUS_EXPIRED];
 
@@ -109,8 +110,8 @@ const AgreementCell = ({ record, today }) => {
 };
 
 export const PaidBlock = () => {
-  const { paidClients = [], currentUser, simulatedRole, deletePaidClient } = useCRM();
-  const { showToast } = useToast();
+  const { paidClients = [], currentUser, simulatedRole } = useCRM();
+  const canDownload = useCanDownload();
   const today = todayKey();
 
   const isSuperAdmin = simulatedRole === 'Super Admin' || currentUser?.role === 'Super Admin';
@@ -119,6 +120,10 @@ export const PaidBlock = () => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [serviceFilter, setServiceFilter] = useState('All');
+  // Date range on the day the client became Paid (their e-Sign date, the service start)
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const rangeInvalid = !!startDate && !!endDate && startDate > endDate;
 
   // Executives, Team Leaders and Managers see the clients whose sales they registered
   const visibleClients = useMemo(
@@ -135,6 +140,10 @@ export const PaidBlock = () => {
 
   const filteredClients = visibleClients.filter(p => {
     if (statusFilter !== 'All' && p.displayStatus !== statusFilter) return false;
+    if (!rangeInvalid && (startDate || endDate)) {
+      const day = p.serviceStartDate || '';
+      if (!day || (startDate && day < startDate) || (endDate && day > endDate)) return false;
+    }
     const q = search.trim().toLowerCase();
     if (!q) return true;
     return [p.clientName, p.firmName, p.phone, p.email, p.panNumber, p.documentId]
@@ -169,10 +178,29 @@ export const PaidBlock = () => {
 
   const countBy = (status) => visibleClients.filter(p => p.displayStatus === status).length;
 
-  const handleDelete = async (record) => {
-    if (!await confirmAsync(`Remove ${record.clientName} from the Paid block? Their E-Sign record is kept.`, { danger: true, confirmLabel: 'Remove' })) return;
-    deletePaidClient(record.id);
-    showToast(`${record.clientName} removed from the Paid block.`, 'info');
+  // The rows on screen (status, search, service and date range applied), service by service
+  const exportRows = grouped.flatMap(g => g.tenures.flatMap(t => t.clients));
+
+  const exportExcel = () => {
+    const header = ['Client', 'Firm', 'Phone', 'Email', 'PAN', 'Service', 'Service Tenure', 'Start (E-Signed)', 'Ends',
+      'Agreement Expiry', 'Status', 'Payment Date', 'Gross Sales', 'Registered By', 'Document ID'];
+    const rows = exportRows.map(p => [
+      [p.clientPrefix, p.clientName].filter(Boolean).join(' '),
+      p.firmName && p.firmName !== p.clientName ? p.firmName : '',
+      p.phone || '', p.email || '', p.panNumber || '', p.serviceName || '', p.serviceTenure || '',
+      p.serviceStartDate || '', p.serviceEndDate || '', getAgreementProgress(p, today)?.expiry || '',
+      p.displayStatus, p.paymentDate || '', p.grossSales === '' || p.grossSales == null ? '' : Number(p.grossSales) || p.grossSales,
+      p.submittedBy || '', p.documentId || ''
+    ]);
+    const period = startDate || endDate
+      ? `${startDate ? formatDate(startDate) : 'Beginning'} to ${endDate ? formatDate(endDate) : formatDate(today)}`
+      : 'All dates';
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, tableSheet({
+      title: 'Paid Clients', subtitle: `E-Signed ${period} · ${rows.length} client${rows.length === 1 ? '' : 's'}`,
+      header, rows, cols: [24, 20, 14, 26, 13, 22, 14, 14, 13, 15, 14, 13, 13, 18, 22]
+    }), 'Paid Clients');
+    writeReport(wb, `Paid Clients ${startDate || 'start'} to ${endDate || today}.xlsx`);
   };
 
   return (
@@ -246,7 +274,32 @@ export const PaidBlock = () => {
           <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} style={{ fontSize: '0.8rem', padding: '6px 10px', height: '36px' }} aria-label="Filter by status">
             {STATUS_FILTERS.map(s => <option key={s} value={s}>{s === 'All' ? 'All statuses' : s}</option>)}
           </select>
+          <label className="paid-date-field">
+            <span>Start Date</span>
+            <input type="date" value={startDate} max={endDate || undefined} onChange={e => setStartDate(e.target.value)} aria-label="Start date (e-signed on or after)" />
+          </label>
+          <label className="paid-date-field">
+            <span>End Date</span>
+            <input type="date" value={endDate} min={startDate || undefined} onChange={e => setEndDate(e.target.value)} aria-label="End date (e-signed on or before)" />
+          </label>
+          {(startDate || endDate) && (
+            <button type="button" className="btn-secondary" style={{ height: '36px', fontSize: '0.8rem' }} onClick={() => { setStartDate(''); setEndDate(''); }}>
+              Clear dates
+            </button>
+          )}
+          {canDownload && (
+            <button type="button" className="btn-secondary" onClick={exportExcel} disabled={rangeInvalid || exportRows.length === 0}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', height: '36px', fontSize: '0.8rem' }}
+              title="Download the clients e-signed between the selected dates (with the filters above)">
+              <Download size={14} /> Export to Excel
+            </button>
+          )}
         </div>
+        {rangeInvalid && (
+          <div style={{ padding: '0 20px 10px', color: 'var(--status-danger)', fontSize: '0.78rem' }}>
+            The Start Date is after the End Date. Pick a Start Date on or before the End Date.
+          </div>
+        )}
 
         {serviceNames.length > 0 && (
           <div className="paid-service-tabs" role="tablist" aria-label="Service name">
@@ -303,7 +356,6 @@ export const PaidBlock = () => {
                         <th>Agreement Expiry</th>
                         <th>Status</th>
                         <th>Registered By</th>
-                        {isSuperAdmin && <th aria-label="Actions" />}
                       </tr>
                     </thead>
                     <tbody>
@@ -328,13 +380,6 @@ export const PaidBlock = () => {
                           <td><AgreementCell record={p} today={today} /></td>
                           <td><StatusBadge status={p.displayStatus} /></td>
                           <td style={{ fontSize: '0.8rem' }}>{p.submittedBy || '—'}</td>
-                          {isSuperAdmin && (
-                            <td>
-                              <button type="button" className="btn-secondary" style={{ padding: '4px 8px' }} onClick={() => handleDelete(p)} title="Remove from the Paid block" aria-label={`Remove ${p.clientName} from the Paid block`}>
-                                <Trash2 size={13} />
-                              </button>
-                            </td>
-                          )}
                         </tr>
                       ))}
                     </tbody>

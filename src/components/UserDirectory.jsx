@@ -3,6 +3,7 @@ import { useCRM } from '../context/CRMContext';
 import { useToast } from './ToastNotification';
 import { UserModal } from './UserModal';
 import { LeadReassignmentModal } from './LeadReassignmentModal';
+import { UserDirectoryReports } from './UserDirectoryReports';
 import { 
   Search, 
   Filter, 
@@ -18,7 +19,8 @@ import {
   X, 
   Edit2,
   Sliders,
-  FileText
+  FileText,
+  History
 } from 'lucide-react';
 
 export const UserDirectory = () => {
@@ -40,6 +42,9 @@ export const UserDirectory = () => {
   const branchName = (id) => (id && branches.find(b => b.id === id)?.name) || '';
 
   const isSuperAdmin = simulatedRole === 'Super Admin' || currentUser?.role === 'Super Admin';
+  // User Directory Reports: the change log is read on the server by Super Admin and Admin only
+  const canSeeReports = ['Super Admin', 'Admin'].includes(currentUser?.role);
+  const [showReports, setShowReports] = useState(false);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('Active');
@@ -224,6 +229,13 @@ export const UserDirectory = () => {
             <button className="btn-secondary" onClick={() => { setSearchTerm(''); setStatusFilter('Active'); setRoleFilter('All'); }} title="Clear search and filters" aria-label="Clear search and filters">
               <RefreshCw size={15} />
             </button>
+
+            {canSeeReports && (
+              <button className={showReports ? 'btn-primary' : 'btn-secondary'} onClick={() => setShowReports(v => !v)} aria-pressed={showReports}
+                title="Every change made in the User Directory, with Old Value and New Value" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <History size={15} /> Reports
+              </button>
+            )}
 
             {hasPermission('user-management') && (
               <button className="btn-primary" onClick={() => { setEditingUser(null); setIsAddModalOpen(true); }}>
@@ -457,6 +469,8 @@ export const UserDirectory = () => {
           </table>
         </div>
       </div>
+
+      {canSeeReports && showReports && <UserDirectoryReports onClose={() => setShowReports(false)} />}
 
       <UserModal
         isOpen={isAddModalOpen}

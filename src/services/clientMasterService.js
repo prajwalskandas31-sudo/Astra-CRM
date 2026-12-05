@@ -1,6 +1,6 @@
 /**
  * Client Master block client (backend/client_master.py): find a client by PAN or mobile number,
- * download their invoices, and upload / rename / download their grievance files.
+ * download their invoices, and upload / rename / download their grievance and Daily Operations files.
  */
 import { backendFetch } from './leegalityService';
 
@@ -45,6 +45,35 @@ const saveBlob = async (path, fileName) => {
 
 export const downloadGrievance = (file) =>
   saveBlob(`/client-master/grievances/${encodeURIComponent(file.id)}/file`, file.fileName);
+
+// Daily Operations: up to 10 files per client per day; downloads come as a ZIP with the client's PAN folder
+export const listDailyOps = (clientKey, from = '', to = '') => {
+  const params = new URLSearchParams({ clientKey });
+  if (from) params.set('from', from);
+  if (to) params.set('to', to);
+  return json(`/client-master/daily-ops?${params}`);
+};
+
+export const uploadDailyOps = async (clientKey, file, category = '') =>
+  json('/client-master/daily-ops', {
+    method: 'POST',
+    body: JSON.stringify({ clientKey, fileName: file.name, category, contentType: file.type || '', dataBase64: await readAsBase64(file) })
+  });
+
+export const updateDailyOps = (fileId, changes) =>
+  json(`/client-master/daily-ops/${encodeURIComponent(fileId)}`, { method: 'PATCH', body: JSON.stringify(changes) });
+
+const stemOf = (name) => String(name || 'file').replace(/\.[A-Za-z0-9]{1,8}$/, '') || 'file';
+
+export const downloadDailyOpsFile = (file, folder) =>
+  saveBlob(`/client-master/daily-ops/${encodeURIComponent(file.id)}/file`, `${folder} - ${stemOf(file.fileName)}.zip`);
+
+export const downloadDailyOpsZip = (clientKey, folder, from = '', to = '') => {
+  const params = new URLSearchParams({ clientKey });
+  if (from) params.set('from', from);
+  if (to) params.set('to', to);
+  return saveBlob(`/client-master/daily-ops-zip?${params}`, `${folder}${from || to ? ` ${from || 'start'} to ${to || 'today'}` : ''}.zip`);
+};
 
 export const downloadInvoice = (inv) =>
   saveBlob(`/client-master/invoices/${encodeURIComponent(inv.id)}/pdf`,
