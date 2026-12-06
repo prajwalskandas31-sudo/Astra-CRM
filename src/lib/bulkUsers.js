@@ -244,7 +244,7 @@ export const creationOrder = (records) => [...records].sort((a, b) => (RANK[a.us
 /** The template's header row and one example row. */
 export const templateRows = () => {
   const example = {
-    name: 'ABHINAYA M', mobile: '+91 98765 43214', email: 'abhinaya@company.com', password: 'Welcome@2026', role: 'Executive',
+    name: 'ABHINAYA M', mobile: '+91 98765 43214', email: 'abhinaya@company.com', password: '', role: 'Executive',
     reportingTo: 'Priya Nair', employeeId: 'EXEC-301', officeNumber: '080 4123 4567', officialEmail: 'abhinaya@unitetech.trade',
     dateOfBirth: '14-02-1998', dateOfJoining: '01-12-2026', aadhaarNumber: '', panNumber: '', uanNumber: '',
     currentAddress: 'HSR Layout, Bengaluru', correspondenceAddress: '', education: 'Graduate',
