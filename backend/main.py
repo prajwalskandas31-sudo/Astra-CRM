@@ -721,12 +721,21 @@ def delete_disposition(disp_id: str, current_user: dict = Depends(require_featur
     return {"message": "Disposition deleted successfully"}
 
 # Leads & Post-Call Workflow Routes
+def _lead_owner_id(lead: dict):
+    for key in ("assignedToId", "assigned_user_id"):
+        value = lead.get(key)
+        if value not in (None, "", "unassigned"):
+            return value
+    return None
+
 def _lead_visible_to(lead: dict, user: dict) -> bool:
     if user["role"] == "Super Admin":
         return True
-    owner_ids = {lead.get("assignedToId"), lead.get("assigned_user_id")} - {None, "", "unassigned"}
+    # The current owner is assignedToId (as in sync._lead_owner); assigned_user_id is only a
+    # fallback, so a stale copy left by an older re-assignment can't keep the lead with its previous owner.
+    owner_id = _lead_owner_id(lead)
     # Name matching is only a fallback for legacy leads that carry no owner ID.
-    owned = user["id"] in owner_ids if owner_ids else (lead.get("assignedToName") or "").strip().lower() == user["name"].strip().lower()
+    owned = user["id"] == owner_id if owner_id else (lead.get("assignedToName") or "").strip().lower() == user["name"].strip().lower()
     return (
         owned
         and not lead.get("isUnassigned") and lead.get("assignedToId") != "unassigned" and lead.get("assignedToName") != "Unassigned"
@@ -737,6 +746,9 @@ def _assign(lead: dict, target_user: dict, history_text: str, now_str: str) -> N
     lead["assignedToId"] = target_user["id"]
     lead["assigned_user_id"] = target_user["id"]
     lead["assignedToName"] = target_user["name"]
+    # Overwrite every owner field, so nothing left from the previous owner keeps the lead in their list
+    lead["assignedToEmail"] = target_user.get("email") or ""
+    lead["assignedToRole"] = target_user.get("role") or "Executive"
     lead["isUnassigned"] = False
     lead.setdefault("history", []).append({"date": now_str, "text": history_text})
     store.put("leads", lead["id"], lead)

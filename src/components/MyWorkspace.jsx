@@ -87,46 +87,50 @@ export const MyWorkspace = ({ initialStage = null }) => {
   const [reqNote, setReqNote] = useState('');
 
   const isSuperAdmin = simulatedRole === 'Super Admin';
-  const [adminViewUserFilter, setAdminViewUserFilter] = useState('ALL');
+  // 'SELF' = the Super Admin's own leads (default), so a lead re-assigned away leaves this list.
+  // 'ALL' = whole company; any other value = one user's id.
+  const [adminViewUserFilter, setAdminViewUserFilter] = useState('SELF');
   const [phoneQuery, setPhoneQuery] = useState('');
 
   // Recomputed only when the leads or the filter change, not on every keystroke in the call form
-  const scopedLeads = useMemo(() => leads.filter(l => {
-    // Unassigned leads should NEVER appear in the Assigned Leads Pipeline
-    if (l.isUnassigned || !l.assignedToId || l.assignedToId === 'unassigned' || l.assignedToName === 'Unassigned') {
-      return false;
-    }
-
-    if (isSuperAdmin) {
-      if (adminViewUserFilter === 'ALL' || adminViewUserFilter === 'AUTO') {
-        return true;
-      }
-      const targetAdminUser = users?.find(u => u.id === adminViewUserFilter);
+  const scopedLeads = useMemo(() => {
+    const knownUserIds = new Set((users || []).map(u => u.id));
+    // Does this lead currently belong to `user`? When the lead's owner id is a known user,
+    // that id decides, so name/email/legacy-id fields left over from before a re-assignment
+    // can't keep the lead in the previous owner's list. Name/email only match legacy leads
+    // whose owner id isn't a user id.
+    const ownedBy = (l, user) => {
+      if (!user) return false;
+      if (knownUserIds.has(l.assignedToId)) return l.assignedToId === user.id;
+      const name = (user.name || '').trim().toLowerCase();
+      const email = (user.email || '').trim().toLowerCase();
       return (
-        l.assignedToId === adminViewUserFilter ||
-        l.assigned_user_id === adminViewUserFilter ||
-        (targetAdminUser?.name && (l.assignedToName || '').trim().toLowerCase() === targetAdminUser.name.trim().toLowerCase())
+        (user.id && l.assigned_user_id === user.id) ||
+        (name && (l.assignedToName || '').trim().toLowerCase() === name) ||
+        (email && !!l.assignedToEmail && l.assignedToEmail.trim().toLowerCase() === email)
       );
-    }
+    };
 
-    // Standard User Panel (e.g., Executive, Team Leader, Manager, Admin):
-    // Strictly show ONLY the leads allocated to this active user
-    const currentId = currentUser?.id;
-    const currentName = (currentUser?.name || '').trim().toLowerCase();
-    const currentEmail = (currentUser?.email || '').trim().toLowerCase();
-
-    return (
-      (currentId && (l.assignedToId === currentId || l.assigned_user_id === currentId)) ||
-      (currentName && (l.assignedToName || '').trim().toLowerCase() === currentName) ||
-      (currentEmail && l.assignedToEmail && l.assignedToEmail.trim().toLowerCase() === currentEmail)
-    );
-  }), [leads, users, isSuperAdmin, adminViewUserFilter, currentUser]);
+    return leads.filter(l => {
+      // Unassigned leads should NEVER appear in the Assigned Leads Pipeline
+      if (l.isUnassigned || !l.assignedToId || l.assignedToId === 'unassigned' || l.assignedToName === 'Unassigned') {
+        return false;
+      }
+      if (isSuperAdmin && (adminViewUserFilter === 'ALL' || adminViewUserFilter === 'AUTO')) return true;
+      if (isSuperAdmin && adminViewUserFilter !== 'SELF') {
+        return ownedBy(l, users?.find(u => u.id === adminViewUserFilter) || { id: adminViewUserFilter });
+      }
+      // Own leads: every role, and the Super Admin's default view
+      return ownedBy(l, currentUser);
+    });
+  }, [leads, users, isSuperAdmin, adminViewUserFilter, currentUser]);
 
   // Assigned-lead counts for the Super Admin's "Show leads of" picker, in one pass over the leads
   const assignedCounts = useMemo(() => {
     if (!isSuperAdmin) return { all: 0, byUser: new Map() };
     const active = (users || []).filter(u => u.status === 'Active');
     const byId = new Map(active.map(u => [u.id, u]));
+    const knownIds = new Set((users || []).map(u => u.id));
     const byName = new Map();
     active.forEach(u => { if (!byName.has(u.name)) byName.set(u.name, []); byName.get(u.name).push(u); });
     const byUser = new Map();
@@ -135,10 +139,14 @@ export const MyWorkspace = ({ initialStage = null }) => {
       if (l.isUnassigned || l.assignedToName === 'Unassigned') return;
       if (l.assignedToId) all += 1;
       if (l.assignedToId === 'unassigned') return;
+      // Same rule as the list: a known owner id decides; name only matches legacy leads
       const owners = new Set();
-      if (byId.has(l.assignedToId)) owners.add(byId.get(l.assignedToId));
-      if (byId.has(l.assigned_user_id)) owners.add(byId.get(l.assigned_user_id));
-      (byName.get(l.assignedToName) || []).forEach(u => owners.add(u));
+      if (knownIds.has(l.assignedToId)) {
+        if (byId.has(l.assignedToId)) owners.add(byId.get(l.assignedToId));
+      } else {
+        if (byId.has(l.assigned_user_id)) owners.add(byId.get(l.assigned_user_id));
+        (byName.get(l.assignedToName) || []).forEach(u => owners.add(u));
+      }
       owners.forEach(u => byUser.set(u.id, (byUser.get(u.id) || 0) + 1));
     });
     return { all, byUser };
@@ -418,7 +426,7 @@ export const MyWorkspace = ({ initialStage = null }) => {
           <div className="directory-title-area">
             <h3>Assigned Leads</h3>
             <p>
-              {isSuperAdmin
+              {isSuperAdmin && adminViewUserFilter !== 'SELF'
                 ? (adminViewUserFilter === 'ALL' || adminViewUserFilter === 'AUTO'
                     ? `Whole company • ${scopedLeads.length} assigned ${scopedLeads.length === 1 ? 'lead' : 'leads'}`
                     : `${users?.find(u => u.id === adminViewUserFilter)?.name || 'User'} (${users?.find(u => u.id === adminViewUserFilter)?.role || 'User'}) • ${scopedLeads.length} assigned ${scopedLeads.length === 1 ? 'lead' : 'leads'}`)
@@ -451,6 +459,7 @@ export const MyWorkspace = ({ initialStage = null }) => {
                   onChange={(e) => setAdminViewUserFilter(e.target.value)}
                   style={{ fontSize: '0.8rem', padding: '5px 10px', borderRadius: 'var(--radius-md)', background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
                 >
+                  <option value="SELF">My Leads ({adminViewUserFilter === 'SELF' ? scopedLeads.length : (assignedCounts.byUser.get(currentUser?.id) || 0)})</option>
                   <option value="ALL">All Assigned Leads ({assignedCounts.all})</option>
                   <optgroup label="One user">
                     {users?.filter(u => u.status === 'Active').map(u => {
