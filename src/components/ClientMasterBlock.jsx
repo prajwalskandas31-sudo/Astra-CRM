@@ -12,6 +12,7 @@ import {
   CheckCircle2, XCircle, Send, Lock, FolderArchive
 } from 'lucide-react';
 import { useCanDownload } from '../lib/downloadAccess';
+import { clientDisplayName } from '../lib/clientName';
 
 // Client Master: look a client up by PAN or mobile number (backend/client_master.py).
 
@@ -210,7 +211,7 @@ const Grievances = ({ clientKey }) => {
                   <td style={{ minWidth: '220px' }}>
                     {editing?.id === f.id ? (
                       <form onSubmit={e => { e.preventDefault(); saveName(); }} style={{ display: 'flex', gap: '6px' }}>
-                        <input autoFocus value={editing.name} maxLength={150} onChange={e => setEditing({ ...editing, name: e.target.value })}
+                        <input type="text" autoFocus value={editing.name} maxLength={150} onChange={e => setEditing({ ...editing, name: e.target.value })}
                           onKeyDown={e => e.key === 'Escape' && setEditing(null)} aria-label="New file name" style={{ flex: 1, height: '32px', fontSize: '0.83rem' }} />
                         <button type="submit" className="btn-primary" style={{ padding: '4px 8px' }} aria-label="Save name"><Check size={13} /></button>
                         <button type="button" className="btn-secondary" style={{ padding: '4px 8px' }} onClick={() => setEditing(null)} aria-label="Cancel rename"><X size={13} /></button>
@@ -537,7 +538,7 @@ const DailyOperations = ({ clientKey }) => {
                   <td style={{ minWidth: '220px' }}>
                     {editing?.id === f.id ? (
                       <form onSubmit={e => { e.preventDefault(); saveName(); }} style={{ display: 'flex', gap: '6px' }}>
-                        <input autoFocus value={editing.name} maxLength={150} onChange={e => setEditing({ ...editing, name: e.target.value })}
+                        <input type="text" autoFocus value={editing.name} maxLength={150} onChange={e => setEditing({ ...editing, name: e.target.value })}
                           onKeyDown={e => e.key === 'Escape' && setEditing(null)} aria-label="New file name" style={{ flex: 1, height: '32px', fontSize: '0.83rem' }} />
                         <button type="submit" className="btn-primary" style={{ padding: '4px 8px' }} aria-label="Save name"><Check size={13} /></button>
                         <button type="button" className="btn-secondary" style={{ padding: '4px 8px' }} onClick={() => setEditing(null)} aria-label="Cancel rename"><X size={13} /></button>
@@ -624,7 +625,7 @@ export const ClientMasterBlock = () => {
   };
   const lastEdit = result?.submissions?.[0]?.lastEdit;
   const getInvoice = (inv) => downloadInvoice(inv).catch(err => showToast(err.message, 'error'));
-  const name = result && ([result.client.clientPrefix, result.client.clientName].filter(Boolean).join(' ') || result.client.firmName || 'Client');
+  const name = result && (clientDisplayName(result.client) || result.client.firmName || 'Client');
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>

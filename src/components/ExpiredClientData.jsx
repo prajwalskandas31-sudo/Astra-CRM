@@ -5,6 +5,7 @@ import { useCRM } from '../context/CRMContext';
 import { CalendarClock, Download, Search } from 'lucide-react';
 import { parseSignDate, daysBetween, todayKey, toDateKey } from '../services/serviceTenure';
 import { useCanDownload } from '../lib/downloadAccess';
+import { clientDisplayName } from '../lib/clientName';
 
 // The e-Sign tenure counted here: one year from the day the client e-signed
 export const ESIGN_TENURE_DAYS = 365;
@@ -48,20 +49,22 @@ export const buildExpiryRows = ({ eSignRecords = [], paidClients = [], sales = [
     const prev = byClient.get(key);
     if (!prev || day > prev.eSignDate) byClient.set(key, { ...rec, key, eSignDate: day });
   };
+  const saleById = new Map(sales.map(s => [s.id, s]));
+  const infoOf = (id) => { const s = saleById.get(id); return s ? (s.fullClientInfo || s.clientInfo || {}) : {}; };
   eSignRecords.forEach(r => consider({
-    saleId: r.saleId, clientName: [r.clientPrefix, r.clientName].filter(Boolean).join(' '), panNumber: r.panNumber,
+    saleId: r.saleId, clientName: clientDisplayName(infoOf(r.saleId), r), panNumber: r.panNumber,
     phone: r.phone, email: r.email, serviceName: r.serviceName, serviceTenure: r.serviceTenure, signedAt: r.confirmedAt,
     documentId: r.documentId
   }));
   paidClients.filter(p => !p.extendedService).forEach(p => consider({
-    saleId: p.saleId, clientName: [p.clientPrefix, p.clientName].filter(Boolean).join(' '), panNumber: p.panNumber,
+    saleId: p.saleId, clientName: clientDisplayName(p, infoOf(p.saleId)), panNumber: p.panNumber,
     phone: p.phone, email: p.email, serviceName: p.serviceName, serviceTenure: p.serviceTenure,
     signedAt: p.eSignedAt || p.serviceStartDate, documentId: p.documentId
   }));
   sales.filter(s => s.eSignStatus === 'Completed' && s.eSignedAt).forEach(s => {
     const info = s.fullClientInfo || s.clientInfo || {};
     consider({
-      saleId: s.id, clientName: [info.clientPrefix, info.clientName || s.clientName].filter(Boolean).join(' '),
+      saleId: s.id, clientName: clientDisplayName(info, s),
       panNumber: info.panNumber || s.panNumber, phone: info.phone1 || s.phone1, email: info.email || s.email,
       serviceName: info.serviceName || s.serviceOpted, serviceTenure: info.serviceTenure || s.serviceTenure,
       signedAt: s.eSignedAt, documentId: s.eSignDocumentId

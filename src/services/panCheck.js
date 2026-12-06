@@ -16,6 +16,9 @@ const pansOf = (doc) => [doc?.panNumber, doc?.clientInfo?.panNumber, doc?.fullCl
   .map(normalizePan);
 
 const isTurnedDown = (sale) => /reject|declin/i.test(`${sale?.status || ''} ${sale?.stage || ''}`);
+// Sales still with the submitter (awaiting review or sent back); kept in step with OPEN_SALE_STATUSES in CRMContext.jsx
+const OPEN_SALE_STATUSES = ['Pending Super Admin Review', 'Pending Super Admin Approval', 'Rejected by Super Admin', 'Rejected',
+  'Awaiting Telegram Approval', 'Rejected in Telegram Review', 'Old Client - Awaiting Approval', 'Old Client - Declined'];
 
 const checkLocally = (pan, leadId, { leads = [], sales = [], eSignRecords = [], paidClients = [] }) => {
   const sources = [
@@ -53,7 +56,7 @@ export const panDuplicateMessage = (source) =>
 export const PAN_BLOCKED_MESSAGE = 'Details already exists, contact super admin.';
 
 // ─── Transaction / UTR numbers ────────────────────────────────────────────────
-export const TXN_DUPLICATE_MESSAGE = 'Transaction number already exists, kindly contact system administrator.';
+export const TXN_DUPLICATE_MESSAGE = 'UTR number already exists, please contact Super Admin';
 
 export const normalizeTxn = (txn) => String(txn || '').replace(/\s+/g, '').toUpperCase();
 
@@ -75,9 +78,11 @@ export const checkTxnExists = async (rawTxn, leadId, { leads = [], sales = [], p
   const txn = normalizeTxn(rawTxn);
   if (!txn) return { exists: false };
   if (!isBackendEnabled()) {
-    const sources = [[paidClients, d => d.leadId], [eSignRecords, d => d.leadId],
-      [sales.filter(s => !isTurnedDown(s)), d => d.leadId], [leads, d => d.id]];
-    return { exists: sources.some(([records, leadOf]) => (records || []).some(d => !(leadId && leadOf(d) === leadId) && txnsOf(d).includes(txn))) };
+    // On this lead only the page itself (the lead) and its open sale are skipped; finished payments count
+    const sources = [[paidClients, () => false], [eSignRecords, () => false],
+      [sales.filter(s => !isTurnedDown(s)), d => d.leadId === leadId && OPEN_SALE_STATUSES.includes(d.status)],
+      [leads, d => d.id === leadId]];
+    return { exists: sources.some(([records, skip]) => (records || []).some(d => !(leadId && skip(d)) && txnsOf(d).includes(txn))) };
   }
   return authGet(`/sync/txn-check?${new URLSearchParams({ txn, leadId: leadId || '' })}`, 'Transaction number check failed');
 };

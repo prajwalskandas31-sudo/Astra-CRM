@@ -99,7 +99,7 @@ def test_reject_sends_it_back(ocb):
     assert not mails and crm.store.get("sales", "SL-OCB")["status"] == m.STATUS_DECLINED
 
 
-def test_failed_email_keeps_the_buttons_for_a_retry(ocb, monkeypatch):
+def test_failed_email_still_approves_from_the_buttons(ocb, monkeypatch):
     crm, sr, m, calls, mails = ocb
     from backend import email_kit as ek
     put_sale(crm, m)
@@ -109,12 +109,10 @@ def test_failed_email_keeps_the_buttons_for_a_retry(ocb, monkeypatch):
         raise OSError("SMTP down")
     monkeypatch.setattr(ek, "_smtp_send", down)
     press(sr, calls, approve=True)
-    assert crm.store.get("sales", "SL-OCB")["status"] == m.STATUS_AWAITING
-    assert not [c for c in calls if c[0] == "editMessageText"]
-    assert any(c[0] == "answerCallbackQuery" and c[1].get("show_alert") for c in calls)
-    monkeypatch.setattr(ek, "_smtp_send", lambda settings, msg: mails.append(msg))
-    press(sr, calls, approve=True)
-    assert crm.store.get("sales", "SL-OCB")["status"] == m.STATUS_APPROVED and len(mails) == 1
+    assert crm.store.get("sales", "SL-OCB")["status"] == m.STATUS_APPROVED
+    edits = [c for c in calls if c[0] == "editMessageText"]
+    assert edits and "Approved" in edits[-1][1]["text"] and "not emailed" in edits[-1][1]["text"]
+    assert not mails
 
 
 def test_buttons_from_another_chat_do_nothing(ocb):

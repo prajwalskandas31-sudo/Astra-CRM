@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useCRM, NEW_CLIENT, OLD_CLIENT, OPEN_SALE_STATUSES } from '../context/CRMContext';
-import { buildSubscriptionHistory, activeSubscriptions, formatDay, totalPaidAmount } from '../services/subscriptionHistory';
+import { buildSubscriptionHistory, activeSubscriptions, formatDay, paidWithinYear } from '../services/subscriptionHistory';
 import { computeServiceEndDate } from '../services/serviceTenure';
 import { SubscriptionHistoryPanel } from './SubscriptionHistoryPanel';
 import { useToast } from './ToastNotification';
@@ -353,7 +353,9 @@ export const ClientInformationModal = ({
   }), [isOpen, lead, formData.panNumber, formData.phone2, paidClients, sales]);
   const activeSubs = useMemo(() => activeSubscriptions(subscriptionHistory), [subscriptionHistory]);
   // Old Client: Max Limit minus what the client has already paid and this payment's Gross Sales
-  const alreadyPaid = useMemo(() => totalPaidAmount(subscriptionHistory), [subscriptionHistory]);
+  // Old Client limit: only the payments of the one-year validity period ending today count against it
+  const paidThisYear = useMemo(() => paidWithinYear(subscriptionHistory), [subscriptionHistory]);
+  const alreadyPaid = paidThisYear.total;
   // A new payment joins the active subscription and keeps its exact expiry date (the latest one by default)
   const [joinedExpiry, setJoinedExpiry] = useState('');
   const joinedSub = activeSubs.find(s => s.endDate === joinedExpiry) || activeSubs[0] || null;
@@ -378,12 +380,14 @@ export const ClientInformationModal = ({
   const formLocked = reviewLocked || (!!submitLock.kind && formData.clientType !== OLD_CLIENT);
   // Old Client: the Maximum Allowable Payment is the Gross Sales limit in Settings less what the client already
   // paid. This payment's Gross Sales may not go over it; nothing can be sent until it is corrected.
-  const oldClientCap = formData.clientType === OLD_CLIENT && limitAppliesTo(formData.clientCategory)
+  const oldClientCap = formData.clientType === OLD_CLIENT
     ? Math.max(0, Math.round(((financialSettings?.maxGrossSales || 200000) - alreadyPaid) * 100) / 100)
     : null;
   const overOldClientCap = oldClientCap !== null && (parseFloat(formData.grossSales) || 0) > oldClientCap;
   const OLD_CLIENT_CAP_MESSAGE = 'The Gross Sales is above the Maximum Allowable Payment for this client. Contact the Super Admin; nothing can be sent until the amount is corrected.';
-  const sendBlocked = panBlocked || formLocked || sending || overOldClientCap;
+  // A repeated Transaction / UTR number blocks everything until it is corrected
+  const txnDuplicate = Object.keys(txnErrors).length > 0;
+  const sendBlocked = panBlocked || formLocked || sending || overOldClientCap || txnDuplicate;
 
   if (!isOpen) return null;
 
@@ -1028,9 +1032,22 @@ export const ClientInformationModal = ({
                         }}
                       >
                         <div style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-muted)' }}>Maximum Allowable Payment</div>
-                        <div style={{ fontSize: '0.92rem', fontWeight: 700, color: overOldClientCap ? '#ef4444' : '#10b981' }}>₹ {inr(oldClientCap)}</div>
-                        <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
-                          Limit in Settings ₹{inr(maxLimit)} − already paid ₹{inr(alreadyPaid)}
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '6px', marginTop: '4px' }}>
+                          <div>
+                            <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)' }}>Total limit (Settings)</div>
+                            <div style={{ fontSize: '0.86rem', fontWeight: 700 }}>₹ {inr(maxLimit)}</div>
+                          </div>
+                          <div>
+                            <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)' }}>Paid in this 1-year period</div>
+                            <div style={{ fontSize: '0.86rem', fontWeight: 700 }}>₹ {inr(alreadyPaid)}</div>
+                          </div>
+                          <div>
+                            <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)' }}>Remaining this year</div>
+                            <div style={{ fontSize: '0.92rem', fontWeight: 700, color: overOldClientCap ? '#ef4444' : '#10b981' }}>₹ {inr(oldClientCap)}</div>
+                          </div>
+                        </div>
+                        <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginTop: '3px' }}>
+                          Validity period {formatDay(paidThisYear.from)} to {formatDay(paidThisYear.to)} · {paidThisYear.count} payment{paidThisYear.count === 1 ? '' : 's'} counted
                         </div>
                         {overOldClientCap && (
                           <div role="alert" style={{ fontSize: '0.74rem', color: '#ef4444', fontWeight: 700, marginTop: '4px' }}>
@@ -1470,7 +1487,7 @@ export const ClientInformationModal = ({
                 </div>
 
                 {/* Old Client: Permissible Amount Left = Max Limit − already paid − this Gross Sales */}
-                {formData.clientType === OLD_CLIENT && limitAppliesTo(formData.clientCategory) && (() => {
+                {formData.clientType === OLD_CLIENT && (() => {
                   const maxLimit = financialSettings?.maxGrossSales || 200000;
                   const gross = parseFloat(formData.grossSales) || 0;
                   const left = Math.round((maxLimit - alreadyPaid - gross) * 100) / 100;
@@ -1493,7 +1510,7 @@ export const ClientInformationModal = ({
                         {over ? '− ' : ''}₹ {inr(Math.abs(left))}
                       </div>
                       <span style={{ fontSize: '0.7rem', color: over ? '#ef4444' : 'var(--text-muted)', marginTop: '2px', display: 'block' }}>
-                        Max ₹{inr(maxLimit)} − already paid ₹{inr(alreadyPaid)} − Gross ₹{inr(gross)}
+                        Max ₹{inr(maxLimit)} − paid in this 1-year period ₹{inr(alreadyPaid)} − Gross ₹{inr(gross)}
                         {over ? ' · over the limit' : ''}
                       </span>
                     </div>
@@ -1631,6 +1648,11 @@ export const ClientInformationModal = ({
                     )}
                     </div>
                   ))}
+                  {txnDuplicate && (
+                    <div role="alert" style={{ marginTop: '4px', padding: '8px 10px', borderRadius: 'var(--radius-sm)', background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.4)', color: '#ef4444', fontSize: '0.76rem', fontWeight: 700 }}>
+                      ⚠️ {TXN_DUPLICATE_MESSAGE}. Nothing can be sent until the Transaction / UTR number is corrected.
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1816,7 +1838,7 @@ export const ClientInformationModal = ({
                 type="submit" 
                 className="btn-primary" 
                 disabled={sendBlocked}
-                title={formLocked ? submitLock.message : panBlocked ? PAN_BLOCKED_MESSAGE : overOldClientCap ? OLD_CLIENT_CAP_MESSAGE : undefined}
+                title={formLocked ? submitLock.message : panBlocked ? PAN_BLOCKED_MESSAGE : txnDuplicate ? TXN_DUPLICATE_MESSAGE : overOldClientCap ? OLD_CLIENT_CAP_MESSAGE : undefined}
                 style={{
                   opacity: sendBlocked ? 0.5 : 1,
                   cursor: sendBlocked ? 'not-allowed' : 'pointer',

@@ -301,7 +301,7 @@ export const AnnexureASaasBlock = () => {
       {creating && (
         <form onSubmit={create} style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', margin: '0 20px 12px', padding: '10px 12px', border: '1px solid var(--border-color)', borderRadius: '8px' }}>
           <span style={{ fontSize: '0.8rem' }}>{creating === 'copy' ? 'Name of the copy' : 'Name of the new report'}</span>
-          <input autoFocus value={newName} maxLength={120} onChange={e => setNewName(e.target.value)} placeholder="e.g. SaaS Reporting - Nov 2026" style={{ height: '34px', minWidth: '260px', padding: '0 8px' }} />
+          <input type="text" className="form-control" autoFocus value={newName} maxLength={120} onChange={e => setNewName(e.target.value)} placeholder="e.g. SaaS Reporting - Nov 2026" aria-label={creating === 'copy' ? 'Name of the copy' : 'Name of the new report'} style={{ height: '34px', minWidth: '260px', width: 'auto', flex: '1 1 260px', maxWidth: '420px', padding: '0 10px', boxSizing: 'border-box' }} />
           <button type="submit" className="btn-primary" style={{ ...btn, height: '34px' }} disabled={busy === 'create'}>
             {busy === 'create' ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />} {creating === 'copy' ? 'Create Copy' : 'Create'}
           </button>
@@ -323,7 +323,7 @@ export const AnnexureASaasBlock = () => {
           <div style={{ display: 'flex', gap: '16px', alignItems: 'flex-end', flexWrap: 'wrap', margin: '0 20px 12px' }}>
             <label style={{ ...fieldLabel, minWidth: '280px' }}>
               Report name (for your reference and the file name; not printed)
-              <input value={draft.label} maxLength={120} onChange={e => setField('label', e.target.value)} style={{ height: '34px', padding: '0 8px' }} />
+              <input type="text" value={draft.label} maxLength={120} onChange={e => setField('label', e.target.value)} style={{ height: '34px', padding: '0 8px' }} />
             </label>
             <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', paddingBottom: '8px' }}>
               {filled} of {draft.rows.length} rows filled
@@ -360,7 +360,7 @@ export const AnnexureASaasBlock = () => {
                             style={{ ...cellInput, height: 'auto', minHeight: '32px', padding: '6px', fontFamily: 'inherit', resize: 'vertical' }} />
                         )}
                         {c.kind === 'text' && (
-                          <input value={r[c.key] || ''} maxLength={300} onChange={e => setCell(i, c.key, e.target.value)} aria-label={`SN ${i + 1} ${c.title}`} style={cellInput} />
+                          <input type="text" value={r[c.key] || ''} maxLength={300} onChange={e => setCell(i, c.key, e.target.value)} aria-label={`SN ${i + 1} ${c.title}`} style={cellInput} />
                         )}
                       </td>
                     ))}
@@ -404,11 +404,11 @@ export const AnnexureASaasBlock = () => {
             <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
               <label style={{ ...fieldLabel, flex: 1, minWidth: '200px' }}>
                 Signatory name (optional, printed under the line)
-                <input value={draft.signatoryName} maxLength={300} onChange={e => setField('signatoryName', e.target.value)} style={{ height: '34px', padding: '0 8px' }} />
+                <input type="text" value={draft.signatoryName} maxLength={300} onChange={e => setField('signatoryName', e.target.value)} style={{ height: '34px', padding: '0 8px' }} />
               </label>
               <label style={{ ...fieldLabel, flex: 1, minWidth: '200px' }}>
                 Designation (optional)
-                <input value={draft.signatoryDesignation} maxLength={300} onChange={e => setField('signatoryDesignation', e.target.value)} style={{ height: '34px', padding: '0 8px' }} />
+                <input type="text" value={draft.signatoryDesignation} maxLength={300} onChange={e => setField('signatoryDesignation', e.target.value)} style={{ height: '34px', padding: '0 8px' }} />
               </label>
             </div>
             <label style={fieldLabel}>

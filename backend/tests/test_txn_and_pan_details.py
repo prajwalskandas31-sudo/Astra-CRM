@@ -29,6 +29,8 @@ def tok(crm):
              "fullClientInfo": {"transactionNumbers": ["UTR0003"]}},
             {"id": "tx-sale-legacy", "leadId": "tx-lead-4", "submittedByUserId": "usr-6", "status": "Approved",
              "transactionId": "LEGACY-77"},
+            {"id": "tx-sale-done", "leadId": "tx-lead-5", "submittedByUserId": "usr-6", "status": "Old Client - Approved",
+             "clientType": "Old Client", "fullClientInfo": {"transactionNumbers": ["UTR0005"]}},
         ]},
     }})
     assert res.status_code == 200 and not any(res.json()["rejected"].values()), res.text
@@ -41,7 +43,7 @@ def txn(crm, token, value, lead_id=""):
 
 def test_transaction_on_another_clients_record_is_a_duplicate(crm, tok):
     body = txn(crm, tok["exec"], "UTR0002").json()
-    assert body == {"exists": True, "message": "Transaction number already exists, kindly contact system administrator."}
+    assert body == {"exists": True, "message": "UTR number already exists, please contact Super Admin"}
 
 
 def test_spaces_and_case_do_not_hide_a_duplicate(crm, tok):
@@ -56,6 +58,11 @@ def test_new_number_and_declined_sale_do_not_count(crm, tok):
 
 def test_the_clients_own_earlier_submission_does_not_count(crm, tok):
     assert txn(crm, tok["exec"], "UTR0002", lead_id="tx-lead-2").json() == {"exists": False}
+
+
+def test_the_same_clients_finished_payment_still_counts(crm, tok):
+    # An Old Client's next payment on the same lead cannot reuse the UTR of an approved earlier payment
+    assert txn(crm, tok["exec"], "UTR0005", lead_id="tx-lead-5").json()["exists"] is True
 
 
 def test_blank_number_is_refused(crm, tok):

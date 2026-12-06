@@ -22,9 +22,11 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 try:
     from backend import store
     from backend.auth import get_current_user, granted_features
+    from backend.client_names import display_name
 except ImportError:
     import store
     from auth import get_current_user, granted_features
+    from client_names import display_name
 
 
 FEATURE_ID = "ra-compliance"
@@ -320,7 +322,7 @@ def _service(kind: str, sale: dict, record: dict, day: str) -> dict:
     return {
         "kind": kind, "saleId": sale.get("id") or (record or {}).get("saleId") or "", "day": day,
         "pan": str(_field(sale, record, "panNumber")).replace(" ", "").upper(),
-        "name": " ".join(str(x) for x in (_field(sale, record, "clientPrefix"), _field(sale, record, "clientName")) if x),
+        "name": display_name(_info(sale), sale, record or {}),
         "service": str(name), "tenure": str(_field(sale, record, "serviceTenure") or ""),
         "end": _iso_day(_field(sale, record, "serviceEndDate")),
         "paymentDay": _iso_day(_field(sale, record, "paymentDate")) or day,

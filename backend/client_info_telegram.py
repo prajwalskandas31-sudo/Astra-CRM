@@ -26,9 +26,11 @@ from pydantic import BaseModel
 try:
     from backend import store
     from backend.auth import get_current_user
+    from backend.client_names import display_name
 except ImportError:
     import store
     from auth import get_current_user
+    from client_names import display_name
 
 
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -177,8 +179,14 @@ def _crm_base(cfg: dict) -> str:
     raise HTTPException(status_code=503, detail="CRM_PUBLIC_URL is not set (or is not an http/https address) in backend/.env.")
 
 
-def client_name(details: dict) -> str:
+def person_name(details: dict) -> str:
+    """The person named on the form (for a firm, the one who registered it)."""
     return " ".join(p for p in (_text(details.get("clientPrefix")), _text(details.get("clientName"))) if p)
+
+
+def client_name(details: dict) -> str:
+    """The client's name everywhere: a Non-Individual client is its Firm Name (client_names.display_name)."""
+    return display_name(details)
 
 
 def service_expiry(details: dict) -> str:
@@ -242,7 +250,7 @@ def payment_mode_rows(modes, money=None) -> list:
 def detail_lines(alert: ClientInfoAlert) -> list:
     """Every field of the Client Information Page, as HTML lines for a Telegram message."""
     d = alert.details or {}
-    name = client_name(d)
+    name = person_name(d)
     rows = [
         ("<b>1. Client Identity &amp; Category</b>", None),
         ("PAN Number", d.get("panNumber")),

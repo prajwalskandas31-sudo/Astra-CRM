@@ -41,6 +41,7 @@ import {
 } from 'lucide-react';
 import { confirmAsync } from './ConfirmDialog';
 import { useCanDownload } from '../lib/downloadAccess';
+import { clientDisplayName } from '../lib/clientName';
 
 export const ESignManagementBlock = () => {
   const canDownload = useCanDownload();
@@ -54,6 +55,8 @@ export const ESignManagementBlock = () => {
     leegalityConfig,
     companyProfile
   } = useCRM();
+  // A Non-Individual client is listed by its Firm Name (lib/clientName.js)
+  const saleInfoOf = (id) => { const s = sales.find(x => x.id === id); return s ? (s.fullClientInfo || s.clientInfo || {}) : {}; };
 
   const { showToast } = useToast();
 
@@ -626,7 +629,7 @@ export const ESignManagementBlock = () => {
                     </td>
                     <td>
                       <div style={{ fontWeight: 700, color: 'var(--text-primary, #ffffff)' }}>
-                        {rec.clientPrefix || ''} {rec.clientName}
+                        {clientDisplayName(saleInfoOf(rec.saleId), rec)}
                       </div>
                       <div style={{ fontSize: '0.7rem', color: 'var(--text-muted, #94a3b8)' }}>
                         PAN: {rec.panNumber}

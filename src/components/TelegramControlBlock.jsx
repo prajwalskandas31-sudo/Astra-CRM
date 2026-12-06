@@ -5,6 +5,7 @@ import { TRADING_SEGMENTS, isTenureOver, PAID_STATUS_EXPIRED, sameSegment } from
 import { API_BASE_URL, isBackendEnabled, readErrorDetail } from '../services/backendConfig';
 import { useShowMore, ShowMoreRow } from '../lib/useShowMore';
 import { Send, Search, X, Presentation, CheckSquare, Square } from 'lucide-react';
+import { clientDisplayName } from '../lib/clientName';
 
 export { TRADING_SEGMENTS };
 
@@ -72,7 +73,7 @@ export const TelegramControlBlock = () => {
   const rows = useMemo(() => {
     const q = norm(search);
     return paidClients
-      .map(p => ({ p, expired: isExpired(p), name: [p.clientPrefix, p.clientName].filter(Boolean).join(' ') || '—' }))
+      .map(p => ({ p, expired: isExpired(p), name: clientDisplayName(p) || '—' }))
       .filter(r => !q || norm(r.name).includes(q) || norm(r.p.phone).includes(q) || norm(r.p.serviceName).includes(q))
       .sort((a, b) => (a.expired - b.expired) || a.name.localeCompare(b.name));
   }, [paidClients, search]);

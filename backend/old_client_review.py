@@ -27,14 +27,14 @@ try:
     from backend import store, invoice, email_kit
     from backend import client_info_telegram as cit
     from backend import sale_review
-    from backend.auth import get_current_user
+    from backend.auth import get_current_user, is_admin
 except ImportError:
     import store
     import invoice
     import email_kit
     import client_info_telegram as cit
     import sale_review
-    from auth import get_current_user
+    from auth import get_current_user, is_admin
 
 
 REVIEWS = "oldClientReviews"  # server-only collection (not in sync.POLICIES, so never sent to browsers)
@@ -258,7 +258,10 @@ def _status_html(record: dict, error: str = "") -> str:
     status = record.get("status")
     if status == "approved":
         return (f'<div class="status ok">Approved by {e(record.get("decidedBy") or "")} on {e(_ist(record.get("decidedAt")))}. '
-                f'Invoice {e(record.get("invoiceNumber") or "")} was emailed to {e(record.get("emailedTo") or "")}.</div>')
+                + (f'Invoice {e(record.get("invoiceNumber") or "")} was emailed to {e(record.get("emailedTo") or "")}.</div>'
+                   if record.get("emailedTo") else
+                   f'Invoice {e(record.get("invoiceNumber") or "")} was issued but not emailed: {e(str(record.get("emailError") or ""))}. '
+                   'Resend it from Failed Email Deliveries in the CRM.</div>'))
     if status == "declined":
         reason = record.get("declineReason")
         return (f'<div class="status bad">Declined by {e(record.get("decidedBy") or "")} on {e(_ist(record.get("decidedAt")))}.'
@@ -343,11 +346,26 @@ def _claim(record_id: str) -> Optional[dict]:
         return record
 
 
-def _email_invoice(record: dict, issued: datetime) -> dict:
+def _invoice_pdf(record: dict, issued: datetime) -> bytes:
+    """Build the invoice once and keep that exact PDF (Client Master downloads it; a resend re-attaches it)."""
+    saved = store.get(INVOICE_PDFS, record["id"])
+    if saved and saved.get("data"):
+        return base64.b64decode(saved["data"])
+    pdf = invoice.build_pdf(record["details"], record["invoiceNumber"], issued)
+    store.put(INVOICE_PDFS, record["id"], {"id": record["id"], "data": base64.b64encode(pdf).decode("ascii")})
+    return pdf
+
+
+def _invoice_file_name(record: dict) -> str:
+    return f"Invoice {record['invoiceNumber'].replace('/', '-')}.pdf"
+
+
+def _email_invoice(record: dict, pdf: bytes) -> dict:
     settings = email_kit._settings()
     email_kit._require_sender(settings)
     d = record["details"]
-    pdf = invoice.build_pdf(d, record["invoiceNumber"], issued)
+    if not (d.get("email") or "").strip():
+        raise HTTPException(status_code=400, detail="The client has no Email ID on the Client Information Page.")
     company = email_kit._company_name()
     name = cit.client_name(d) or "Client"
     gross, gst = invoice.amount(d.get("grossSales")), invoice.amount(d.get("gst"))
@@ -361,11 +379,24 @@ def _email_invoice(record: dict, issued: datetime) -> dict:
             f"{validity}"
             f"If you have any questions, simply reply to this email.\n\nWarm regards,\n{company}")
     msg = email_kit._message(settings, d["email"], f"Invoice {record['invoiceNumber']} from {company}", body)
-    file_name = f"Invoice {record['invoiceNumber'].replace('/', '-')}.pdf"
+    file_name = _invoice_file_name(record)
     msg.add_attachment(pdf, maintype="application", subtype="pdf", filename=file_name)
     email_kit._smtp_send(settings, msg)
-    store.put(INVOICE_PDFS, record["id"], {"id": record["id"], "data": base64.b64encode(pdf).decode("ascii")})
     return {"from": settings["senderEmail"], "fileName": file_name, **email_kit._save_to_sent(settings, msg)}
+
+
+def _send_invoice(record: dict, pdf: bytes, name: str) -> tuple:
+    """Email the invoice. Returns (sent, error): a failure is recorded for Failed Email Deliveries."""
+    try:
+        return _email_invoice(record, pdf), None
+    except Exception as err:  # noqa: BLE001 - the email is best effort; the approval stands either way
+        detail = err.detail if isinstance(err, HTTPException) else f"{type(err).__name__}: {err}"
+        log.warning("Old client invoice for sale %s not emailed: %s", record.get("saleId"), detail)
+        d = record.get("details") or {}
+        email_kit.record_failure("Old Client Invoice", cit.client_name(d), d.get("email") or "", str(detail), by=name,
+                                 saleId=record.get("saleId") or "", reviewId=record["id"],
+                                 invoiceNumber=record.get("invoiceNumber") or "")
+        return None, str(detail)
 
 
 def _sale_matches(sale: dict, lead_id: str, user_id: Optional[str]) -> bool:
@@ -405,40 +436,82 @@ def _tell_group(record: dict, text: str) -> None:
 
 
 def approve_record(record_id: str, name: str) -> tuple:
-    """Approve: email only the invoice (no e-KYC, no e-Sign, no Welcome Kit) and move the sale on.
-    Returns (record, error): error is None when approved now, "" when it was already decided or is
-    in progress, or the reason the invoice could not be sent (the review stays pending for a retry)."""
+    """Approve: the sale moves on and the invoice is issued (no e-KYC, no e-Sign, no Welcome Kit), then the
+    invoice is emailed to the client. Returns (record, error): error is None when approved now and "" when it
+    was already decided or is in progress. The approval never depends on the email: when it cannot be sent
+    the record carries emailError, the failure shows in Failed Email Deliveries and it can be resent."""
     claimed = _claim(record_id)
     if not claimed:
         return store.get(REVIEWS, record_id), ""
     issued = _now()
     try:
-        sent = _email_invoice(claimed, issued)
-    except Exception as err:  # noqa: BLE001 - any failure must release the claim so it can be retried
-        detail = err.detail if isinstance(err, HTTPException) else f"{type(err).__name__}: {err}"
-        log.warning("Old client invoice for sale %s not sent: %s", claimed.get("saleId"), detail)
-        d = claimed.get("details") or {}
-        email_kit.record_failure("Old Client Invoice", cit.client_name(d), d.get("email") or "", detail, by=name,
-                                 saleId=claimed.get("saleId") or "", reviewId=claimed["id"],
-                                 invoiceNumber=claimed.get("invoiceNumber") or "")
+        pdf = _invoice_pdf(claimed, issued)
+    except Exception as err:  # noqa: BLE001 - release the claim so the reviewer can try again
+        log.exception("Old client invoice for sale %s could not be built", claimed.get("saleId"))
         with store.transaction():
             current = store.get(REVIEWS, claimed["id"])
-            current.update(status="pending", sendingSince=None, lastError=str(detail))
+            current.update(status="pending", sendingSince=None, lastError=f"Invoice could not be created: {err}")
             store.put(REVIEWS, current["id"], current)
-        return current, str(detail)
+        return current, f"Invoice could not be created: {err}"
+    sent, email_error = _send_invoice(claimed, pdf, name)
 
     d = claimed["details"]
     with store.transaction():
         current = store.get(REVIEWS, claimed["id"])
-        current.update(status="approved", decidedBy=name, decidedAt=issued.isoformat(), emailedTo=d["email"],
-                       invoiceFile=sent["fileName"], sentFrom=sent["from"], lastError=None, sendingSince=None)
+        current.update(status="approved", decidedBy=name, decidedAt=issued.isoformat(), invoiceFile=_invoice_file_name(current),
+                       lastError=None, sendingSince=None, emailError=email_error)
+        if sent:
+            current.update(emailedTo=d["email"], sentFrom=sent["from"], emailedAt=issued.isoformat())
         store.put(REVIEWS, current["id"], current)
-    _update_crm(current,
-                {"status": STATUS_APPROVED, "stage": STAGE_APPROVED, "invoiceNumber": current["invoiceNumber"],
-                 "invoiceEmailedAt": issued.isoformat(), "invoiceEmailedTo": d["email"], "oldClientReviewedBy": name},
-                {"disposition": "Paid / Converted"},
-                f"Old client sale approved in Telegram review by {name}. Invoice {current['invoiceNumber']} emailed to {d['email']}.")
+    sale_fields = {"status": STATUS_APPROVED, "stage": STAGE_APPROVED, "invoiceNumber": current["invoiceNumber"],
+                   "oldClientReviewedBy": name}
+    if sent:
+        sale_fields.update(invoiceEmailedAt=issued.isoformat(), invoiceEmailedTo=d["email"])
+        note = f"Invoice {current['invoiceNumber']} emailed to {d['email']}."
+    else:
+        sale_fields.update(invoiceEmailError=email_error)
+        note = f"Invoice {current['invoiceNumber']} issued but not emailed ({email_error}); resend it from Failed Email Deliveries."
+    _update_crm(current, sale_fields, {"disposition": "Paid / Converted"},
+                f"Old client sale approved in Telegram review by {name}. {note}")
     return current, None
+
+
+def resend_invoice(record_id: str, name: str) -> dict:
+    """Email the invoice of an approved review again (the same PDF and number)."""
+    record = store.get(REVIEWS, record_id)
+    if not record or record.get("status") != "approved" or not record.get("invoiceNumber"):
+        raise HTTPException(status_code=404, detail="No approved Old Client invoice found.")
+    issued = datetime.fromisoformat(record.get("decidedAt") or _now().isoformat())
+    pdf = _invoice_pdf(record, issued)
+    sent, error = _send_invoice(record, pdf, name)
+    if not sent:
+        with store.transaction():
+            current = store.get(REVIEWS, record_id)
+            current["emailError"] = error
+            store.put(REVIEWS, record_id, current)
+        raise HTTPException(status_code=502, detail=f"Invoice not emailed: {error}")
+    d = record["details"]
+    now = _now().isoformat()
+    with store.transaction():
+        current = store.get(REVIEWS, record_id)
+        current.update(emailedTo=d["email"], sentFrom=sent["from"], emailedAt=now, emailError=None)
+        store.put(REVIEWS, record_id, current)
+    sale = store.get("sales", record["saleId"]) if record.get("saleId") else None
+    if sale and sale.get("clientType") == CLIENT_TYPE:
+        sale = {**sale, "invoiceEmailedAt": now, "invoiceEmailedTo": d["email"]}
+        sale.pop("invoiceEmailError", None)
+        store.put("sales", sale["id"], sale)
+    return current
+
+
+@router.post("/reviews/{record_id}/resend-invoice")
+def resend_invoice_endpoint(record_id: str, current_user: dict = Depends(get_current_user)):
+    if not is_admin(current_user):
+        raise HTTPException(status_code=403, detail="Only Super Admin and Admin users can resend an invoice.")
+    if not re.fullmatch(r"[0-9a-f]{64}", record_id or ""):
+        raise HTTPException(status_code=404, detail="No approved Old Client invoice found.")
+    current = resend_invoice(record_id, current_user.get("name") or "Admin")
+    return {"ok": True, "emailedTo": current.get("emailedTo")}
 
 
 def decline_record(record_id: str, name: str, reason: str = "") -> tuple:
@@ -459,8 +532,12 @@ def decline_record(record_id: str, name: str, reason: str = "") -> tuple:
 
 def _approved_line(record: dict, name: str) -> str:
     d = record["details"]
-    return (f"✅ <b>Approved</b> by {html.escape(name)}: invoice <code>{html.escape(record['invoiceNumber'])}</code> "
-            f"emailed to {html.escape(d['email'])} for {cit._e(cit.client_name(d))}. No e-KYC / e-Sign.")
+    head = f"✅ <b>Approved</b> by {html.escape(name)}: invoice <code>{html.escape(record['invoiceNumber'])}</code> "
+    if record.get("emailError"):
+        return (head + f"issued for {cit._e(cit.client_name(d))}. No e-KYC / e-Sign.\n"
+                f"⚠️ Invoice not emailed: {html.escape(str(record['emailError']))[:300]}. Resend it from "
+                f"Failed Email Deliveries in the CRM.")
+    return head + f"emailed to {html.escape(d.get('email') or '')} for {cit._e(cit.client_name(d))}. No e-KYC / e-Sign."
 
 
 def _declined_line(record: dict, name: str) -> str:
@@ -533,7 +610,7 @@ def telegram_decision(key: str, approve_it: bool, by: str) -> tuple:
     if approve_it:
         current, error = approve_record(record["id"], by)
         if error:
-            return current, "", f"Invoice not emailed, nothing approved: {error}"[:190], False
+            return current, "", f"Not approved: {error}"[:190], False
     else:
         current, applied = decline_record(record["id"], by)
         error = None if applied else ""
@@ -544,5 +621,7 @@ def telegram_decision(key: str, approve_it: bool, by: str) -> tuple:
         return current, f"ℹ️ Already decided: {html.escape(current.get('status') or '')}{who}", "Already decided.", True
     when = datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST")
     if approve_it:
-        return current, f"{_approved_line(current, by)} · {when}", "Approved: the invoice was emailed to the client.", True
+        toast = ("Approved. The invoice could not be emailed; resend it from the CRM." if current.get("emailError")
+                 else "Approved: the invoice was emailed to the client.")
+        return current, f"{_approved_line(current, by)} · {when}", toast, True
     return current, f"{_declined_line(current, by)} · {when}", "Rejected: sent back to the executive.", True

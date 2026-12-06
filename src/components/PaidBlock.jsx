@@ -26,6 +26,13 @@ import {
   Layers,
   Download
 } from 'lucide-react';
+import { clientDisplayName } from '../lib/clientName';
+
+// A firm is listed by its Firm Name; the person who registered it shows under it
+const contactPerson = (p) => {
+  const person = [p.clientPrefix, p.clientName].filter(Boolean).join(' ');
+  return person && person !== clientDisplayName(p) ? person : '';
+};
 
 const STATUS_FILTERS = ['All', 'Active', 'Expiring Soon', PAID_STATUS_EXPIRED];
 
@@ -182,11 +189,11 @@ export const PaidBlock = () => {
   const exportRows = grouped.flatMap(g => g.tenures.flatMap(t => t.clients));
 
   const exportExcel = () => {
-    const header = ['Client', 'Firm', 'Phone', 'Email', 'PAN', 'Service', 'Service Tenure', 'Start (E-Signed)', 'Ends',
+    const header = ['Client', 'Contact Person', 'Phone', 'Email', 'PAN', 'Service', 'Service Tenure', 'Start (E-Signed)', 'Ends',
       'Agreement Expiry', 'Status', 'Payment Date', 'Gross Sales', 'Registered By', 'Document ID'];
     const rows = exportRows.map(p => [
-      [p.clientPrefix, p.clientName].filter(Boolean).join(' '),
-      p.firmName && p.firmName !== p.clientName ? p.firmName : '',
+      clientDisplayName(p),
+      contactPerson(p),
       p.phone || '', p.email || '', p.panNumber || '', p.serviceName || '', p.serviceTenure || '',
       p.serviceStartDate || '', p.serviceEndDate || '', getAgreementProgress(p, today)?.expiry || '',
       p.displayStatus, p.paymentDate || '', p.grossSales === '' || p.grossSales == null ? '' : Number(p.grossSales) || p.grossSales,
@@ -362,8 +369,8 @@ export const PaidBlock = () => {
                       {clients.map(p => (
                         <tr key={p.id}>
                           <td>
-                            <div style={{ fontWeight: 600 }}>{[p.clientPrefix, p.clientName].filter(Boolean).join(' ') || '—'}</div>
-                            {p.firmName && p.firmName !== p.clientName && <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>{p.firmName}</div>}
+                            <div style={{ fontWeight: 600 }}>{clientDisplayName(p) || '—'}</div>
+                            {contactPerson(p) && <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Contact: {contactPerson(p)}</div>}
                           </td>
                           <td>
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '0.8rem' }}>

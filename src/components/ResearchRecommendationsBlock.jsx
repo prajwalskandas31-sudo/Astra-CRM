@@ -3,15 +3,19 @@ import * as XLSX from 'xlsx';
 import { tableSheet, writeReport } from '../lib/reportExcel';
 import { useCRM } from '../context/CRMContext';
 import { useToast } from './ToastNotification';
-import { NotebookPen, Plus, Trash2, Download, Search } from 'lucide-react';
+import { NotebookPen, Plus, Trash2, Download, Search, Send, RefreshCw } from 'lucide-react';
+import { backendFetch } from '../services/leegalityService';
+import { isBackendEnabled } from '../services/backendConfig';
 import { confirmAsync } from './ConfirmDialog';
 import { useCanDownload } from '../lib/downloadAccess';
 
 /*
  * Records for Research Recommendations: the register kept in the "Records for Research Recommendations"
- * sheet. Row 1 of the sheet is the company name, row 2 the title, row 3 these ten columns. Records are the
- * `researchRecommendations` collection; only Admins and the Super Admin read or change it, and the server
- * checks every column (_research_recommendation_check in backend/sync.py; limits below match it).
+ * sheet, column for column like the Reco Register of the RA Monthly Compliance Tracker. Row 1 of the sheet is the
+ * company name, row 2 the title, row 3 the columns. Records are the `researchRecommendations` collection; only
+ * Admins and the Super Admin read or change it, and the server checks every column (_research_recommendation_check
+ * in backend/sync.py; limits below match it). Every call posted in a Telegram bot is captured here by the server
+ * (backend/research_recommendations.py), filled from its research report once that is Ready.
  */
 const SHEET_TITLE = 'RECORDS OF RESEARCH RECOMMENDATIONS MADE DURING THE YEAR';
 
@@ -25,6 +29,7 @@ const COLUMNS = [
   { key: 'callPutHold', label: 'Call/Put/ Hold', width: 110 },
   { key: 'buyRate', label: 'Buy Rate', width: 110 },
   { key: 'sellRate', label: 'Sell Rate', width: 110 },
+  { key: 'sl', label: 'SL', width: 100, max: 60 },
   { key: 'rationaleMaintained', label: 'Whether Rationale for Research Recommendation is maintained (Yes/ No)', width: 190 }
 ];
 
@@ -54,8 +59,11 @@ const text = (v) => (v === undefined || v === null ? '' : String(v));
 
 const blankForm = (srNo = '') => ({
   srNo: text(srNo), date: todayKey(), nature: '', product: '', strikePrice: '', period: '',
-  callPutHold: '', buyRate: '', sellRate: '', rationaleMaintained: 'Yes'
+  callPutHold: '', buyRate: '', sellRate: '', sl: '', rationaleMaintained: 'Yes'
 });
+// Read-only columns after the editable ones, as in the Reco Register
+const reportOnFile = (r) => (r.reportId ? 'Yes' : 'No');
+const sourceLabel = (r) => (r.source === 'Telegram' ? `Telegram${r.segment ? ` · ${r.segment}` : ''}${r.sentBy ? ` · ${r.sentBy}` : ''}` : 'Added in CRM');
 
 const asDraft = (r) => Object.fromEntries(COLUMNS.map(c => [c.key, text(r[c.key])]));
 
@@ -88,6 +96,19 @@ export const ResearchRecommendationsBlock = () => {
   } = useCRM();
   const { showToast } = useToast();
   const canEdit = ['Super Admin', 'Admin'].includes(currentUser?.role);
+  const [capturing, setCapturing] = useState(false);
+  const captureFromTelegram = async () => {
+    setCapturing(true);
+    try {
+      const res = await (await backendFetch('/research-recommendations/capture', { method: 'POST' })).json();
+      showToast(res.added ? `${res.added} Telegram call${res.added === 1 ? '' : 's'} added. They appear here within a few seconds.`
+        : 'Every Telegram call is already in the register.', 'success');
+    } catch (err) {
+      showToast(err.message || 'Could not capture the Telegram calls.', 'error');
+    } finally {
+      setCapturing(false);
+    }
+  };
   const companyName = (companyProfile.companyName || '').trim();
 
   const years = useMemo(() => {
@@ -102,7 +123,8 @@ export const ResearchRecommendationsBlock = () => {
     const q = query.trim().toLowerCase();
     return researchRecommendations
       .filter(r => year === 'all' || fyOf(r.date) === year)
-      .filter(r => !q || COLUMNS.some(c => text(c.key === 'date' ? showDate(r.date) : r[c.key]).toLowerCase().includes(q)))
+      .filter(r => !q || COLUMNS.some(c => text(c.key === 'date' ? showDate(r.date) : r[c.key]).toLowerCase().includes(q))
+        || [sourceLabel(r), r.callText].some(v => text(v).toLowerCase().includes(q)))
       .sort(bySrNoThenDate);
   }, [researchRecommendations, year, query]);
 
@@ -166,14 +188,16 @@ export const ResearchRecommendationsBlock = () => {
     const sheet = tableSheet({
       title: companyName || 'Company Name',
       subtitle: title,
-      header: COLUMNS.map(c => c.label),
-      cols: [8, 12, 24, 30, 16, 16, 12, 12, 12, 30],
+      header: [...COLUMNS.map(c => c.label), 'Research report on file?', 'Source', 'Call as posted in Telegram'],
+      cols: [8, 12, 24, 30, 16, 16, 12, 12, 12, 12, 30, 14, 26, 40],
       rows: rows.map((r, i) => [
         r.srNo === '' || r.srNo === undefined ? i + 1 : Number(r.srNo),
         showDate(r.date), r.nature || '', r.product || '', r.strikePrice || '', r.period || '', r.callPutHold || '',
         r.buyRate === '' || r.buyRate === undefined ? '' : Number(r.buyRate),
         r.sellRate === '' || r.sellRate === undefined ? '' : Number(r.sellRate),
-        r.rationaleMaintained || ''
+        r.sl || '',
+        r.rationaleMaintained || '',
+        reportOnFile(r), sourceLabel(r), r.callText || ''
       ])
     });
     const wb = XLSX.utils.book_new();
@@ -210,7 +234,7 @@ export const ResearchRecommendationsBlock = () => {
         return (
           <input {...common} {...blurSave} value={value} maxLength={col.max} onChange={e => onChange(e.target.value)}
             list={key === 'nature' ? 'rr-nature-options' : key === 'period' ? 'rr-period-options' : undefined}
-            placeholder={key === 'product' ? 'e.g. RELIANCE / NIFTY 24500 CE' : key === 'strikePrice' ? 'e.g. 2450 / SL 2410' : ''}
+            placeholder={key === 'product' ? 'e.g. RELIANCE / NIFTY 24500 CE' : key === 'strikePrice' ? 'e.g. 2450' : key === 'sl' ? 'e.g. 2410' : ''}
             required={key === 'product'} />
         );
     }
@@ -230,7 +254,7 @@ export const ResearchRecommendationsBlock = () => {
           </h3>
           <p>
             {canEdit
-              ? 'Every research recommendation made during the year, column for column as in the register. Add a row below; edit any cell in the table and it saves when you leave it.'
+              ? 'Every research recommendation made during the year, column for column as in the Reco Register. Every call posted in a Telegram bot is captured here automatically (filled from its research report once it is Ready); add other calls below, and edit any cell: it saves when you leave it.'
               : 'Every research recommendation made during the year. Only Admins and the Super Admin can change them.'}
           </p>
         </div>
@@ -239,6 +263,13 @@ export const ResearchRecommendationsBlock = () => {
             {years.map(y => <option key={y} value={y}>FY {y}</option>)}
             <option value="all">All years</option>
           </select>
+          {canEdit && isBackendEnabled() && (
+            <button type="button" className="btn-secondary" onClick={captureFromTelegram} disabled={capturing}
+              title="Add any Telegram call that is not in the register yet"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              {capturing ? <RefreshCw size={14} className="animate-spin" /> : <Send size={14} />} Capture from Telegram
+            </button>
+          )}
           {canDownload && (
             <button type="button" className="btn-secondary" onClick={exportExcel} disabled={rows.length === 0}
               style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
@@ -293,19 +324,21 @@ export const ResearchRecommendationsBlock = () => {
       </div>
 
       <div className="table-responsive">
-        <table className="crm-table" style={{ minWidth: `${COLUMNS.reduce((s, c) => s + c.width, 0) + (canEdit ? 100 : 0)}px` }}>
+        <table className="crm-table" style={{ minWidth: `${COLUMNS.reduce((s, c) => s + c.width, 0) + 300 + (canEdit ? 100 : 0)}px` }}>
           <thead>
             <tr>
               {COLUMNS.map(c => (
                 <th key={c.key} style={{ width: `${c.width}px`, whiteSpace: 'normal', lineHeight: 1.3, verticalAlign: 'bottom' }}>{c.label}</th>
               ))}
+              <th style={{ width: '110px', whiteSpace: 'normal', lineHeight: 1.3, verticalAlign: 'bottom' }}>Research report on file?</th>
+              <th style={{ width: '190px', whiteSpace: 'normal', lineHeight: 1.3, verticalAlign: 'bottom' }}>Source</th>
               {canEdit && <th style={{ width: '100px' }}>Action</th>}
             </tr>
           </thead>
           <tbody>
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={COLUMNS.length + (canEdit ? 1 : 0)} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
+                <td colSpan={COLUMNS.length + 2 + (canEdit ? 1 : 0)} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
                   {query ? 'No recommendations match the search.' : `No recommendations recorded for ${year === 'all' ? 'any year' : `FY ${year}`} yet.`}
                 </td>
               </tr>
@@ -322,6 +355,13 @@ export const ResearchRecommendationsBlock = () => {
                         : <ReadCell column={c.key} record={r} index={i} />}
                     </td>
                   ))}
+                  <td style={{ textAlign: 'center', fontWeight: 600, color: r.reportId ? 'var(--status-success)' : 'var(--text-muted)' }}>{reportOnFile(r)}</td>
+                  <td style={{ fontSize: '0.76rem' }} title={r.callText || ''}>
+                    {r.source === 'Telegram'
+                      ? <span className="badge" style={{ background: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--accent-border)', whiteSpace: 'normal' }}>{sourceLabel(r)}</span>
+                      : <span style={{ color: 'var(--text-muted)' }}>{sourceLabel(r)}</span>}
+                    {r.callText && <div style={{ color: 'var(--text-muted)', marginTop: '4px', overflowWrap: 'anywhere' }}>“{r.callText.length > 90 ? `${r.callText.slice(0, 90)}…` : r.callText}”</div>}
+                  </td>
                   {canEdit && (
                     <td>
                       <button type="button" className="btn-secondary" onClick={() => handleDelete(r)} title="Delete this recommendation"

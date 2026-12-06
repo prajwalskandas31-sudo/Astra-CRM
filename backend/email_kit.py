@@ -28,10 +28,12 @@ try:
     from backend import store
     from backend.auth import require_roles, get_current_user, granted_features
     from backend import leegality
+    from backend.client_names import display_name
 except ImportError:
     import store
     from auth import require_roles, get_current_user, granted_features
     import leegality
+    from client_names import display_name
 
 
 router = APIRouter(prefix="/api/email", tags=["email"])
@@ -306,7 +308,7 @@ def _sale_or_404(sale_id: str, user: dict) -> dict:
 def _client(sale: dict) -> dict:
     info = sale.get("fullClientInfo") or sale.get("clientInfo") or {}
     email = (sale.get("email") or info.get("email") or "").strip()
-    name = (info.get("clientName") or sale.get("clientName") or "").strip()
+    name = display_name(info, fallback=sale.get("clientName"))
     return {"name": name, "email": email, "emailValid": bool(EMAIL_RE.match(email))}
 
 

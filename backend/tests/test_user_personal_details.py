@@ -68,3 +68,31 @@ def test_uan_number(crm):
     assert crm.client.post("/api/users", json=_body(uanNumber="12345"), headers=h).status_code == 400
     assert crm.client.put(f"/api/users/{EXEC_ID}", json={"uanNumber": "200300400500"}, headers=h).status_code == 200
     assert crm.store.get("users", EXEC_ID)["uanNumber"] == "200300400500"
+
+
+def test_bulk_row_payload_is_set_up_like_a_single_user(crm):
+    """The body src/lib/bulkUsers.js sends for one row: every Add User field is kept."""
+    h = bearer(crm.token(SA))
+    body = _body(**DETAILS, role="Executive", officeNumber="080 41234567", officialEmail="Desk@Unite.Trade", education="Graduate",
+                 bankAccountNumber="91234567890127", ifscCode="HDFC0000456", bankNameAndBranch="HDFC, HSR",
+                 familyReferenceNumber="9876543223", referredBy="Priya", branchId="", payType="Salary plus Incentives",
+                 payDetails={"fixedSalary": 25000, "targetValue": 300000, "incentivePercent": 2.5},
+                 nism={}, companyAssets=[], documents=[], customFieldValues={}, employeeId="")
+    res = crm.client.post("/api/users", json=body, headers=h)
+    assert res.status_code == 200, res.text
+    u = res.json()
+    assert u["payType"] == "Salary plus Incentives" and u["payDetails"]["incentivePercent"] == 2.5
+    assert u["officialEmail"] == "desk@unite.trade" and u["education"] == "Graduate" and u["status"] == "Active"
+    assert u["employeeId"].startswith("EMP-")
+    login = crm.login(body["email"], body["password"])
+    assert login.status_code == 200, login.text
+
+
+def test_auto_employee_ids_never_repeat(crm):
+    h = bearer(crm.token(SA))
+    first = crm.client.post("/api/users", json=_body(), headers=h).json()
+    crm.client.delete(f"/api/users/{first['id']}", headers=h)
+    second = crm.client.post("/api/users", json=_body(), headers=h).json()
+    third = crm.client.post("/api/users", json=_body(), headers=h).json()
+    ids = [u["employeeId"] for u in crm.client.get("/api/users", headers=h).json()]
+    assert second["employeeId"] != third["employeeId"] and len(ids) == len(set(i.lower() for i in ids))

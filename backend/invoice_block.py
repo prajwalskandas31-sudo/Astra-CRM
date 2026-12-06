@@ -25,11 +25,13 @@ from pydantic import BaseModel, Field
 try:
     from backend import store, invoice, reports
     from backend.auth import get_current_user, ensure_can_download, granted_features
+    from backend.client_names import display_name
 except ImportError:
     import store
     import invoice
     import reports
     from auth import get_current_user, ensure_can_download, granted_features
+    from client_names import display_name
 
 
 FEATURE_ID = "invoice-block"
@@ -110,7 +112,7 @@ def _row(sale_id: str, sale: Optional[dict], record: Optional[dict], signed_at: 
     saved = store.get(INVOICES, sale_id)
     return {
         "saleId": sale_id, "signedAt": signed_at, "documentId": (record or {}).get("documentId") or (sale or {}).get("eSignDocumentId") or "",
-        "clientName": " ".join(x for x in (d.get("clientPrefix"), d.get("clientName")) if x), "billTo": name,
+        "clientName": display_name(d), "billTo": name,
         "clientCategory": d.get("clientCategory") or "Individual", "firmName": d.get("firmName") or "", "gstin": gstin,
         "clientState": d.get("clientState") or "", "panNumber": d.get("panNumber") or "",
         "serviceName": d.get("serviceName") or "", "serviceTenure": d.get("serviceTenure") or "",

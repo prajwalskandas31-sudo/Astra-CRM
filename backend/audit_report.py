@@ -36,6 +36,7 @@ try:
     from backend import store, salary, invoice, pdf_tables
     from backend.auth import get_current_user, ensure_can_download, granted_features
     from backend.running_account import rupees, IST
+    from backend.client_names import display_name
 except ImportError:
     import store
     import salary
@@ -43,6 +44,7 @@ except ImportError:
     import pdf_tables
     from auth import get_current_user, ensure_can_download, granted_features
     from running_account import rupees, IST
+    from client_names import display_name
 
 
 FEATURE_ID = "audit-reports"
@@ -187,8 +189,7 @@ def services() -> list:
         sid = sale.get("id") or record.get("saleId") or record.get("id")
         out.append({
             "start": start, "end": end, "keys": keys or [f"id:{sid}"], "saleId": sid,
-            "name": " ".join(x for x in (record.get("clientPrefix") or info.get("clientPrefix"),
-                                         record.get("clientName") or info.get("clientName") or sale.get("clientName")) if x),
+            "name": display_name(record, info, fallback=sale.get("clientName")),
             "pan": pan, "phone": next((p for p in phones if p), ""), "category": _category({**record, **info}),
             "service": service_name or "", "tenure": tenure or "",
         })
@@ -256,7 +257,7 @@ def esigns(start: date, end: date) -> list:
         sale = store.get("sales", sid) or {}
         info = salary._info(sale)
         record = record or {}
-        out.append({"clientName": record.get("clientName") or sale.get("clientName") or info.get("clientName") or "",
+        out.append({"clientName": display_name(record, info, sale),
                     "category": _category({**record, **info}), "pan": _pan(record.get("panNumber") or info.get("panNumber")),
                     "phone": _phone(record.get("phone") or info.get("phone1")), "service": record.get("serviceName") or info.get("serviceName") or sale.get("serviceOpted") or "",
                     "eSignedOn": day.isoformat(), "documentId": record.get("documentId") or ""})

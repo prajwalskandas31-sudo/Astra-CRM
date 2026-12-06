@@ -24,12 +24,14 @@ try:
     from backend import store, email_kit, client_lock
     from backend.auth import require_roles
     from backend.broadcasts import PAID_CLIENTS, PAID_STATUS_EXPIRED, IST
+    from backend.client_names import display_name
 except ImportError:
     import store
     import email_kit
     import client_lock
     from auth import require_roles
     from broadcasts import PAID_CLIENTS, PAID_STATUS_EXPIRED, IST
+    from client_names import display_name
 
 
 router = APIRouter(prefix="/api/email/service-expiry", tags=["email"])
@@ -107,7 +109,7 @@ def recipient(client: dict) -> str:
 
 
 def render(settings: dict, client: dict) -> tuple:
-    name = " ".join(p for p in (client.get("clientPrefix"), client.get("clientName")) if p) or "Client"
+    name = display_name(client) or "Client"
     values = {
         "clientName": name,
         "companyName": email_kit._company_name(),
