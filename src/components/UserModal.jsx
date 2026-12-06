@@ -1,4 +1,5 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
+import { readRows, buildRecords, creationOrder, templateRows, BULK_COLUMNS, MIN_PASSWORD } from '../lib/bulkUsers';
 import { useCRM } from '../context/CRMContext';
 import { useToast } from './ToastNotification';
 import { isBackendAuthoritative } from '../services/backendConfig';
@@ -67,42 +68,6 @@ const payDetailsForSave = (payType, details) => {
     if (raw !== '') out[key] = Number(raw);
   });
   return out;
-};
-
-// Helper to parse CSV lines handling quoted values with commas
-const parseCSVLine = (line) => {
-  const result = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i];
-    if (char === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        cur += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === ',' && !inQuotes) {
-      result.push(cur.trim());
-      cur = '';
-    } else {
-      cur += char;
-    }
-  }
-  result.push(cur.trim());
-  return result;
-};
-
-// Check if a line appears to be a header row
-const isHeaderRow = (parts) => {
-  if (!parts || parts.length === 0) return false;
-  const p0 = (parts[0] || '').toLowerCase().replace(/[^a-z]/g, '');
-  const p1 = (parts[1] || '').toLowerCase().replace(/[^a-z]/g, '');
-  return (
-    p0.includes('name') &&
-    (p1.includes('contact') || p1.includes('mobile') || p1.includes('phone') || p1.includes('number') || p1 === '')
-  );
 };
 
 export const UserModal = ({ isOpen, onClose, userToEdit = null }) => {
@@ -194,6 +159,9 @@ export const UserModal = ({ isOpen, onClose, userToEdit = null }) => {
   const [showPreview, setShowPreview] = useState(false);
   // Branch for every uploaded row; a "Branch" column in the sheet overrides it per row
   const [bulkBranchId, setBulkBranchId] = useState('');
+  const [bulkPassword, setBulkPassword] = useState('');
+  const [bulkFailures, setBulkFailures] = useState([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const fileInputRef = useRef(null);
 
   useEffect(() => {
@@ -268,6 +236,8 @@ export const UserModal = ({ isOpen, onClose, userToEdit = null }) => {
         setFileError('');
         setShowPreview(false);
         setBulkBranchId('');
+        setBulkPassword('');
+        setBulkFailures([]);
       }
       setIsAddingCustomField(false);
       setEditingFieldId(null);
@@ -453,57 +423,15 @@ export const UserModal = ({ isOpen, onClose, userToEdit = null }) => {
 
   const branchName = (id) => (id && branches.find(b => b.id === id)?.name) || '';
 
-  // A row's "Branch" column (matched by name) wins over the upload-wide dropdown
-  const resolveBranch = (cell) => {
-    const name = (cell || '').trim();
-    if (!name) return { branchId: bulkBranchId };
-    const match = branches.find(b => (b.name || '').trim().toLowerCase() === name.toLowerCase());
-    return match ? { branchId: match.id } : { branchId: '', unknownBranch: name };
-  };
-
-  // Parse bulkText into user objects with real-time feedback
-  const parsedRecords = useMemo(() => {
-    if (!bulkText.trim()) return [];
-    const lines = bulkText.split(/\r?\n/).filter(l => l.trim().length > 0);
-    const records = [];
-    lines.forEach((line, index) => {
-      const parts = parseCSVLine(line);
-      if (index === 0 && isHeaderRow(parts)) {
-        return; // skip header row
-      }
-      if (parts[0] && parts[1]) {
-        records.push({
-          name: parts[0],
-          mobile: parts[1],
-          email: parts[2] || '',
-          role: parts[3] || 'Executive',
-          reportingTo: parts[4] || 'Sreenivasulu',
-          employeeId: parts[5] || '',
-          bankAccountNumber: parts[6] || '',
-          ifscCode: parts[7] || '',
-          bankNameAndBranch: parts[8] || '',
-          familyReferenceNumber: parts[9] || '',
-          referredBy: parts[10] || '',
-          ...resolveBranch(parts[11])
-        });
-      }
-    });
-    return records;
-  }, [bulkText, bulkBranchId, branches]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const unknownBranchNames = useMemo(
-    () => [...new Set(parsedRecords.filter(r => r.unknownBranch).map(r => r.unknownBranch))],
-    [parsedRecords]
+  // Every row is checked with the Add User form's rules (lib/bulkUsers.js); nothing is sent while a row has errors
+  const bulkRoles = useMemo(() => ['Executive', 'Team Leader', 'Manager', 'Admin', 'Super Admin', ...(customRoles || []).map(cr => cr.roleName)], [customRoles]);
+  const bulkParse = useMemo(() => readRows(bulkText), [bulkText]);
+  const parsedRecords = useMemo(
+    () => buildRecords(bulkParse.rows, { users, branches, roles: bulkRoles, defaults: { branchId: bulkBranchId, password: bulkPassword } }),
+    [bulkParse, users, branches, bulkRoles, bulkBranchId, bulkPassword]
   );
-
-  // Check if first line in textarea looks like a header
-  const hasDetectedHeader = useMemo(() => {
-    if (!bulkText.trim()) return false;
-    const lines = bulkText.split(/\r?\n/).filter(l => l.trim().length > 0);
-    if (lines.length === 0) return false;
-    const firstLineParts = parseCSVLine(lines[0]);
-    return isHeaderRow(firstLineParts);
-  }, [bulkText]);
+  const invalidRecords = useMemo(() => parsedRecords.filter(r => r.errors.length), [parsedRecords]);
+  const hasDetectedHeader = bulkParse.hasHeader;
 
   // Read Excel (.xlsx, .xls) or CSV file and convert to CSV formatted text
   const handleFileUpload = (file) => {
@@ -524,7 +452,7 @@ export const UserModal = ({ isOpen, onClose, userToEdit = null }) => {
     reader.onload = (e) => {
       try {
         const data = new Uint8Array(e.target.result);
-        const workbook = XLSX.read(data, { type: 'array' });
+        const workbook = XLSX.read(data, { type: 'array', cellDates: true, dateNF: 'yyyy-mm-dd' });
         const sheetName = workbook.SheetNames[0];
         if (!sheetName) {
           setFileError('The uploaded workbook contains no readable sheets.');
@@ -533,7 +461,7 @@ export const UserModal = ({ isOpen, onClose, userToEdit = null }) => {
         const worksheet = workbook.Sheets[sheetName];
         
         // Convert sheet directly to CSV format text
-        const csvContent = XLSX.utils.sheet_to_csv(worksheet, { blankrows: false });
+        const csvContent = XLSX.utils.sheet_to_csv(worksheet, { blankrows: false, dateNF: 'yyyy-mm-dd' });
         
         if (!csvContent || !csvContent.trim()) {
           setFileError('The uploaded sheet contains no data.');
@@ -579,66 +507,8 @@ export const UserModal = ({ isOpen, onClose, userToEdit = null }) => {
   // Generate & download Excel Template (.xlsx)
   const handleDownloadTemplate = () => {
     try {
-      const templateData = [
-        {
-          'Name': 'ABHINAYA M',
-          'Contact Number': '+91 98765 43214',
-          'Email': 'abhinaya@company.com',
-          'Role': 'Executive',
-          'Reporting To': 'Priya Nair',
-          'Employee ID': 'EXEC-301',
-          'Bank Account Number': '91234567890127',
-          'IFSC Code': 'HDFC0000456',
-          'Bank Name and Branch': 'HDFC Bank, HSR Layout Branch',
-          'Family Reference Number': '+91 98765 43223',
-          'Referred By': 'Priya Nair (TL-201)',
-          'Branch': ''
-        },
-        {
-          'Name': 'AJAY',
-          'Contact Number': '+91 98765 43215',
-          'Email': 'ajay@company.com',
-          'Role': 'Executive',
-          'Reporting To': 'Priya Nair',
-          'Employee ID': 'EXEC-302',
-          'Bank Account Number': '91234567890128',
-          'IFSC Code': 'KKBK0000987',
-          'Bank Name and Branch': 'Kotak Mahindra Bank, Jayanagar Branch',
-          'Family Reference Number': '+91 98765 43224',
-          'Referred By': 'Priya Nair (TL-201)',
-          'Branch': ''
-        },
-        {
-          'Name': 'RAHUL SHARMA',
-          'Contact Number': '+91 98765 43230',
-          'Email': 'rahul.s@company.com',
-          'Role': 'Executive',
-          'Reporting To': 'Priya Nair',
-          'Employee ID': 'EXEC-306',
-          'Bank Account Number': '91234567890132',
-          'IFSC Code': 'SBIN0004521',
-          'Bank Name and Branch': 'State Bank of India, Koramangala',
-          'Family Reference Number': '+91 98765 43228',
-          'Referred By': 'Rajesh Kumar (EMP-002)',
-          'Branch': ''
-        }
-      ];
-
-      const ws = XLSX.utils.json_to_sheet(templateData);
-      ws['!cols'] = [
-        { wch: 18 },
-        { wch: 18 },
-        { wch: 25 },
-        { wch: 14 },
-        { wch: 18 },
-        { wch: 14 },
-        { wch: 22 },
-        { wch: 14 },
-        { wch: 32 },
-        { wch: 24 },
-        { wch: 24 },
-        { wch: 22 }
-      ];
+      const ws = XLSX.utils.json_to_sheet(templateRows(), { header: BULK_COLUMNS.map(c => c.header) });
+      ws['!cols'] = BULK_COLUMNS.map(c => ({ wch: Math.max(14, c.header.length + 4) }));
       const wb = XLSX.utils.book_new();
       styleHeaderRow(ws);
       XLSX.utils.book_append_sheet(wb, ws, 'Bulk_Users_Template');
@@ -652,10 +522,9 @@ export const UserModal = ({ isOpen, onClose, userToEdit = null }) => {
 
   // Populate sample CSV data
   const handleLoadSampleCSV = () => {
-    const sample = `Name, Contact Number, Email, Role, Reporting To, Employee ID, Bank Account Number, IFSC Code, Bank Name and Branch, Family Reference Number, Referred By, Branch
-ABHINAYA M, +91 98765 43214, abhinaya@company.com, Executive, Priya Nair, EXEC-301, 91234567890127, HDFC0000456, "HDFC Bank, HSR Layout Branch", +91 98765 43223, Priya Nair (TL-201)
-AJAY, +91 98765 43215, ajay@company.com, Executive, Priya Nair, EXEC-302, 91234567890128, KKBK0000987, "Kotak Mahindra Bank, Jayanagar Branch", +91 98765 43224, Priya Nair (TL-201)
-RAHUL SHARMA, +91 98765 43230, rahul.s@company.com, Executive, Priya Nair, EXEC-306, 91234567890132, SBIN0004521, "State Bank of India, Koramangala", +91 98765 43228, Rajesh Kumar (EMP-002)`;
+    const header = BULK_COLUMNS.map(c => c.header);
+    const quote = (v) => (/[",]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+    const sample = [header.join(', '), ...templateRows().map(r => header.map(h => quote(r[h] ?? '')).join(', '))].join('\n');
     setBulkText(sample);
     setUploadedFileName('sample_bulk_users.csv');
     setUploadedFileSize('0.4 KB');
@@ -750,20 +619,40 @@ RAHUL SHARMA, +91 98765 43230, rahul.s@company.com, Executive, Priya Nair, EXEC-
         showToast('Please upload an Excel file or provide valid user records in CSV format.', 'warning');
         return;
       }
-
-      if (unknownBranchNames.length > 0) {
-        showToast(`Unknown branch: ${unknownBranchNames.join(', ')}. Add it in Branch Profiles or fix the Branch column.`, 'warning');
+      if (invalidRecords.length > 0) {
+        const r = invalidRecords[0];
+        showToast(`${invalidRecords.length} row${invalidRecords.length === 1 ? '' : 's'} need fixing before import. Row ${r.line}: ${r.errors[0]}.`, 'warning');
+        setShowPreview(true);
         return;
       }
 
-      const results = await Promise.allSettled(parsedRecords.map(({ unknownBranch, ...userRecord }) => addUser(userRecord)));
-      const failed = results.filter(r => r.status === 'rejected');
-      if (failed.length > 0) {
-        showToast(`${failed.length} of ${parsedRecords.length} users were rejected: ${failed[0].reason?.message || 'server error'}`, 'error');
-      } else {
-        showToast(`Successfully imported ${parsedRecords.length} users.`, 'success');
+      // One at a time, bosses first: each user is created exactly as the Add User form creates one
+      setBulkBusy(true);
+      const failures = [];
+      let created = 0;
+      for (const rec of creationOrder(parsedRecords)) {
+        try {
+          await addUser(rec.user);
+          created += 1;
+        } catch (err) {
+          failures.push({ line: rec.line, name: rec.user.name, error: err.message || 'server error' });
+        }
       }
+      setBulkBusy(false);
+      if (failures.length > 0) {
+        setBulkFailures(failures);
+        // Keep only the rows that did not go in, so they can be corrected and imported again
+        const failedLines = new Set(failures.map(f => f.line));
+        const lines = bulkText.split(/\r?\n/).filter(l => l.trim());
+        const keep = lines.filter((l, i) => (bulkParse.hasHeader && i === 0) || failedLines.has(i + 1));
+        setBulkText(keep.join('\n'));
+        setShowPreview(true);
+        showToast(`${created} of ${parsedRecords.length} users created. ${failures.length} not created: row ${failures[0].line} (${failures[0].name}): ${failures[0].error}`, created ? 'warning' : 'error');
+        return;
+      }
+      showToast(`Successfully created ${created} users, each set up like a single Add User.`, 'success');
       setBulkText('');
+      setBulkFailures([]);
       setUploadedFileName('');
       setUploadedFileSize('');
       setShowPreview(false);
@@ -1756,6 +1645,15 @@ RAHUL SHARMA, +91 98765 43230, rahul.s@company.com, Executive, Priya Nair, EXEC-
                   </div>
                 </div>
 
+                <div className="form-group" style={{ margin: 0 }}>
+                  <label style={{ fontWeight: 600 }}>Initial password for these users</label>
+                  <input type="password" autoComplete="new-password" value={bulkPassword} onChange={e => setBulkPassword(e.target.value)}
+                    placeholder={`At least ${MIN_PASSWORD} characters`} />
+                  <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                    Used for every row whose Password column is blank. Users sign in with it, exactly as a single user would.
+                  </div>
+                </div>
+
                 {/* Provision to Add Excel File (.xlsx, .xls) or CSV */}
                 <div style={{
                   border: `2px dashed ${isDragging ? 'var(--accent-primary)' : 'var(--border-color)'}`,
@@ -1953,8 +1851,13 @@ RAHUL SHARMA, +91 98765 43230, rahul.s@company.com, Executive, Priya Nair, EXEC-
                   </div>
 
                   <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '8px', lineHeight: 1.4 }}>
-                    Columns: <code>Name, Contact Number, Email, Role, Reporting To, Employee ID, Bank Account Number, IFSC Code, Bank Name and Branch, Family Reference Number, Referred By, Branch</code>
-                    <br />The optional <code>Branch</code> column must match a name in Branch Profiles; leave it blank to use the Branch selected above.
+                    The same details as Add User. Columns are matched by their header, in any order (download the template for all of them):
+                    <code style={{ display: 'block', marginTop: '4px', whiteSpace: 'normal' }}>{BULK_COLUMNS.map(c => c.header).join(', ')}</code>
+                    Name, Contact Number and Reporting To (for Executives and Team Leaders) are required; a blank Email gets name@company.com like Add User.
+                    Dates as DD-MM-YYYY. <code>Branch</code> must match Branch Profiles; leave it blank to use the Branch selected above.
+                    {bulkParse.unknownColumns.length > 0 && (
+                      <div style={{ color: 'var(--status-warning)', marginTop: '4px' }}>Ignored columns: {bulkParse.unknownColumns.join(', ')}</div>
+                    )}
                   </div>
 
                   <textarea
@@ -1966,11 +1869,28 @@ RAHUL SHARMA, +91 98765 43230, rahul.s@company.com, Executive, Priya Nair, EXEC-
                   />
                 </div>
 
-                {unknownBranchNames.length > 0 && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--status-danger)', fontSize: '0.8rem',
+                {invalidRecords.length > 0 && (
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', color: 'var(--status-danger)', fontSize: '0.8rem',
                     background: 'var(--status-danger-bg)', padding: '6px 10px', borderRadius: '6px' }}>
-                    <AlertTriangle size={14} />
-                    <span>Branch not found in Branch Profiles: <strong>{unknownBranchNames.join(', ')}</strong>. Fix the Branch column or add the branch first.</span>
+                    <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+                    <div>
+                      <strong>{invalidRecords.length} row{invalidRecords.length === 1 ? '' : 's'} to fix before import:</strong>
+                      {invalidRecords.slice(0, 6).map(r => (
+                        <div key={r.line}>Row {r.line}{r.user.name ? ` (${r.user.name})` : ''}: {r.errors.join('; ')}</div>
+                      ))}
+                      {invalidRecords.length > 6 && <div>…and {invalidRecords.length - 6} more (see the preview).</div>}
+                    </div>
+                  </div>
+                )}
+
+                {bulkFailures.length > 0 && (
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', color: 'var(--status-warning)', fontSize: '0.8rem',
+                    background: 'var(--status-warning-bg)', padding: '6px 10px', borderRadius: '6px' }}>
+                    <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+                    <div>
+                      <strong>Not created by the server (left in the box above to correct and import again):</strong>
+                      {bulkFailures.map(f => <div key={`${f.line}-${f.name}`}>{f.name}: {f.error}</div>)}
+                    </div>
                   </div>
                 )}
 
@@ -2007,22 +1927,28 @@ RAHUL SHARMA, +91 98765 43230, rahul.s@company.com, Executive, Priya Nair, EXEC-
                             <th>Role</th>
                             <th>Reporting To</th>
                             <th>Branch</th>
+                            <th>Pay Type</th>
                             <th>Bank Account</th>
+                            <th>Check</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {parsedRecords.map((rec, i) => (
-                            <tr key={i}>
-                              <td style={{ color: 'var(--text-muted)' }}>{i + 1}</td>
-                              <td style={{ fontWeight: 600 }}>{rec.name}</td>
-                              <td>{rec.mobile}</td>
-                              <td>{rec.email || '-'}</td>
-                              <td><span className="badge">{rec.role}</span></td>
-                              <td>{rec.reportingTo || '-'}</td>
+                          {parsedRecords.map((rec) => (
+                            <tr key={rec.line} style={rec.errors.length ? { background: 'var(--status-danger-bg)' } : undefined}>
+                              <td style={{ color: 'var(--text-muted)' }}>{rec.line}</td>
+                              <td style={{ fontWeight: 600 }}>{rec.user.name || '-'}</td>
+                              <td>{rec.user.mobile || '-'}</td>
+                              <td>{rec.user.email || '-'}</td>
+                              <td><span className="badge">{rec.user.role}</span></td>
+                              <td>{rec.user.reportingTo || '-'}</td>
                               <td style={rec.unknownBranch ? { color: 'var(--status-danger)', fontWeight: 600 } : undefined}>
-                                {rec.unknownBranch ? `${rec.unknownBranch} (not found)` : (branchName(rec.branchId) || '-')}
+                                {rec.unknownBranch ? `${rec.unknownBranch} (not found)` : (branchName(rec.user.branchId) || '-')}
                               </td>
-                              <td>{rec.bankAccountNumber || '-'}</td>
+                              <td>{rec.user.payType || '-'}</td>
+                              <td>{rec.user.bankAccountNumber || '-'}</td>
+                              <td style={{ color: rec.errors.length ? 'var(--status-danger)' : 'var(--status-success)', minWidth: '160px' }}>
+                                {rec.errors.length ? rec.errors.join('; ') : 'Ready'}
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -2037,7 +1963,7 @@ RAHUL SHARMA, +91 98765 43230, rahul.s@company.com, Executive, Priya Nair, EXEC-
           <div className="modal-footer" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
               {mode === 'bulk' && parsedRecords.length > 0 && (
-                <span>Ready to insert <strong>{parsedRecords.length}</strong> new users</span>
+                <span>{invalidRecords.length ? <><strong>{invalidRecords.length}</strong> of {parsedRecords.length} rows need fixing</> : <>Ready to create <strong>{parsedRecords.length}</strong> new users</>}</span>
               )}
             </div>
             <div style={{ display: 'flex', gap: '8px' }}>
@@ -2047,7 +1973,7 @@ RAHUL SHARMA, +91 98765 43230, rahul.s@company.com, Executive, Priya Nair, EXEC-
               <button 
                 type="submit" 
                 className="btn-primary"
-                disabled={mode === 'bulk' && parsedRecords.length === 0}
+                disabled={mode === 'bulk' && (parsedRecords.length === 0 || bulkBusy)}
                 style={{
                   opacity: mode === 'bulk' && parsedRecords.length === 0 ? 0.6 : 1,
                   cursor: mode === 'bulk' && parsedRecords.length === 0 ? 'not-allowed' : 'pointer'
@@ -2057,7 +1983,7 @@ RAHUL SHARMA, +91 98765 43230, rahul.s@company.com, Executive, Priya Nair, EXEC-
                   ? 'Save Changes' 
                   : (mode === 'single' 
                       ? 'Submit User' 
-                      : (parsedRecords.length > 0 
+                      : bulkBusy ? 'Creating users…' : (parsedRecords.length > 0 
                           ? `Import Bulk Users (${parsedRecords.length})` 
                           : 'Import Bulk Users'))}
               </button>

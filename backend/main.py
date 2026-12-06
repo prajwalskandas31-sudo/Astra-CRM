@@ -394,6 +394,15 @@ def get_users(status_filter: Optional[str] = None, current_user: dict = Depends(
         users = [u for u in users if u["status"] == status_filter]
     return [public_user(u, current_user) for u in users]
 
+def _next_employee_id() -> str:
+    """EMP-<n>, never one already taken (a deleted user frees a count, not the ID)."""
+    taken = {(u.get("employeeId") or "").strip().lower() for u in store.all("users")}
+    n = store.count("users") + 100
+    while f"emp-{n}" in taken:
+        n += 1
+    return f"EMP-{n}"
+
+
 @app.post("/api/users")
 def create_user(req: UserCreate, current_user: dict = Depends(require_roles(["Super Admin"]))):
     # Rule check for Executive: must have reporting person selected
@@ -414,7 +423,7 @@ def create_user(req: UserCreate, current_user: dict = Depends(require_roles(["Su
         "role": req.role,
         "email": email,
         "reportingTo": req.reportingTo or "Sreenivasulu",
-        "employeeId": req.employeeId or f"EMP-{store.count('users') + 100}",
+        "employeeId": (req.employeeId or "").strip() or _next_employee_id(),
         "officeNumber": (req.officeNumber or "").strip(),
         "officialEmail": (req.officialEmail or "").strip().lower(),
         **_clean_personal_details(req),
