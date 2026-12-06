@@ -39,6 +39,7 @@ try:
     from backend import user_nism
     from backend import user_snapshot
     from backend import user_directory_log
+    from backend import research_recommendations
     from backend.db_init import init_database
 except ImportError:
     import store
@@ -71,6 +72,7 @@ except ImportError:
     import user_nism
     import user_snapshot
     import user_directory_log
+    import research_recommendations
     from db_init import init_database
 
 
@@ -115,6 +117,7 @@ app.include_router(extended_service.router)
 app.include_router(user_nism.router)
 app.include_router(user_snapshot.router)
 app.include_router(user_directory_log.router)
+app.include_router(research_recommendations.router)
 
 
 # Telegram pollers for Trade Call Broadcasts; off when no bots are configured in backend/.env
@@ -127,6 +130,8 @@ def start_broadcast_pollers():
         sale_review.start()
         # Research reports are built one at a time in this same worker
         reports.start_worker()
+        # Telegram calls not yet in Records for Research Recommendations
+        research_recommendations.capture_in_background()
         # Expired services: disabled in the Telegram Control Block and sent the Service Expiry Email
         service_expiry.start_worker()
         # Broadcast_group messages -> a notification for every CRM user

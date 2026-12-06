@@ -237,7 +237,11 @@ def _service_check(user: dict, old: Optional[dict], new: Optional[dict]) -> Opti
 
 
 # Records for Research Recommendations: one row per recommendation, the columns of the regulator's sheet
-RR_TEXT_FIELDS = {"nature": 200, "product": 200, "strikePrice": 60, "period": 100}
+RR_TEXT_FIELDS = {"nature": 200, "product": 200, "strikePrice": 60, "period": 100, "sl": 60}
+# Set only by the server when it captures a Telegram call (backend/research_recommendations.py)
+RR_SERVER_FIELDS = ("source", "broadcastId", "segment", "callText", "sentBy", "reportId", "autoFilled", "capturedAt")
+RR_COLUMNS = ("srNo", "date", "nature", "product", "strikePrice", "period", "callPutHold", "buyRate", "sellRate", "sl",
+              "rationaleMaintained")
 RR_CALL_PUT_HOLD = {"Call", "Put", "Hold"}
 RR_YES_NO = {"Yes", "No"}
 RR_RATE_MAX = 100_000_000
@@ -247,6 +251,14 @@ def _research_recommendation_check(user: dict, old: Optional[dict], new: Optiona
     """Records for Research Recommendations: checks every column before it is stored."""
     if new is None:
         return None
+    # Where a line came from is the server's to say: kept from the stored line, never taken from the browser
+    for field in RR_SERVER_FIELDS:
+        if old is not None and field in old:
+            new[field] = old[field]
+        else:
+            new.pop(field, None)
+    if old is not None and old.get("autoFilled") and any(str(new.get(k) if new.get(k) is not None else "") != str(old.get(k) if old.get(k) is not None else "") for k in RR_COLUMNS):
+        new["autoFilled"] = False  # edited by hand: a report becoming Ready no longer overwrites it
     sr_no = new.get("srNo")
     if sr_no in (None, ""):
         new["srNo"] = ""

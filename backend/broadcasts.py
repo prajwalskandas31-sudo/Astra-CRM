@@ -453,6 +453,15 @@ def handle_update(segment: str, token: str, update: dict) -> None:
     # Logged in every case: Research Reports builds the day's reports from this log when the team asks
     record = broadcast(segment, text, posted_by)
     _reply(token, chat_id, _summary(record))
+    # Every call is a research recommendation: captured in Records for Research Recommendations
+    try:
+        try:
+            from backend import research_recommendations
+        except ImportError:
+            import research_recommendations
+        research_recommendations.capture(record)
+    except Exception:
+        logging.getLogger("broadcasts").exception("Call %s not captured in Records for Research Recommendations", record.get("id"))
 
 
 def _publish_status(segment: str) -> None:

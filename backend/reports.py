@@ -847,6 +847,14 @@ def run(report_id: str) -> Optional[dict]:
             if not record.get("test"):
                 # Templates are used one after another, in the order the calls were posted; 15 is followed by 1
                 store.set_value(NEXT_TEMPLATE, template["number"] % TEMPLATE_COUNT + 1)
+        try:
+            try:
+                from backend import research_recommendations
+            except ImportError:
+                import research_recommendations
+            research_recommendations.refresh_from_report(record)
+        except Exception:
+            log.exception("Records for Research Recommendations not updated from report %s", report_id)
         return record
     store.put(REPORTS, report_id, record)
     return record

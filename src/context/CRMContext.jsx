@@ -2958,6 +2958,7 @@ export const CRMProvider = ({ children }) => {
       callPutHold: data.callPutHold || '',
       buyRate: num(data.buyRate),
       sellRate: num(data.sellRate),
+      sl: String(data.sl ?? '').trim(),
       rationaleMaintained: data.rationaleMaintained || ''
     };
   };
