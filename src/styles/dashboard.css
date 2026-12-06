@@ -263,6 +263,27 @@
 .dash-snap .tone-danger { background: rgba(239, 68, 68, 0.12); color: #ef4444; }
 .dash-snap-today { margin-left: auto; font-size: 0.72rem; color: var(--text-muted); }
 .dash-snap-today strong { color: var(--text-primary); font-weight: 600; }
+.dash-snap-mark {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; padding: 8px 10px;
+  border: 1px dashed var(--border-subtle); border-radius: var(--radius-md);
+}
+.dash-snap-mark .dash-snap-month { height: 28px; }
+.dash-snap-mark-btn {
+  font: inherit; font-size: 0.72rem; font-weight: 600; padding: 3px 10px; border-radius: 999px; cursor: pointer;
+  background: transparent; color: var(--text-secondary); border: 1px solid var(--border-subtle);
+}
+.dash-snap-mark-btn:hover:not(:disabled) { border-color: currentColor; }
+.dash-snap-mark-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.dash-snap-mark-btn.tone-success { color: var(--status-success); }
+.dash-snap-mark-btn.tone-warning { color: var(--status-warning); }
+.dash-snap-mark-btn.tone-info { color: var(--accent); }
+.dash-snap-mark-btn.tone-danger { color: #ef4444; background: transparent; }
+.dash-snap-mark-btn.is-on { color: var(--bg-card); }
+.dash-snap-mark-btn.tone-success.is-on { background: var(--status-success); }
+.dash-snap-mark-btn.tone-warning.is-on { background: var(--status-warning); }
+.dash-snap-mark-btn.tone-info.is-on { background: var(--accent); }
+.dash-snap-mark-btn.tone-danger.is-on { background: #ef4444; }
+.dash-snap-marked-by { font-size: 0.7rem; color: var(--text-muted); margin-left: auto; }
 .dash-snap-clients { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .dash-snap-clients > div {
   display: flex; align-items: center; gap: 8px; padding: 7px 10px; min-width: 0;
