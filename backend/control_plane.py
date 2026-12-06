@@ -114,9 +114,15 @@ class ControlPlaneClient:
         self.api_key = api_key or ""
         self.cache_path = cache_path
         self.refresh_seconds = refresh_seconds
+        # On failure, retry sooner than the full interval but still at most once per window,
+        # so a down Control Plane can never make every request attempt its own blocking check-in.
+        self.retry_seconds = max(5, min(refresh_seconds, 30))
         self.timeout = timeout
         self._lock = threading.Lock()
-        self._last_refresh = 0
+        self._last_refresh = 0     # last SUCCESSFUL check-in
+        self._last_attempt = 0     # last attempt, success or failure (drives the back-off)
+        self._last_ok = False
+        self._refreshing = False
         self._cache = self._load_cache()
 
     @classmethod
@@ -175,25 +181,73 @@ class ControlPlaneClient:
             return None
         return reply
 
-    # --- public
+    # --- refresh scheduling
 
-    def refresh(self, *, force: bool = False) -> Decision:
-        """Check in if due (or forced), update the cache, and return the decision."""
+    def _due(self, now: int) -> bool:
+        """Whether a check-in is due. Every attempt (success OR failure) advances _last_attempt,
+        so during an outage we attempt at most once per window instead of on every request."""
+        if self._last_attempt == 0:
+            return True
+        interval = self.refresh_seconds if self._last_ok else self.retry_seconds
+        return (now - self._last_attempt) >= interval
+
+    def _refresh_once(self) -> Optional[dict]:
+        """One blocking check-in. The network call runs WITHOUT holding the lock (so it never
+        serialises other callers); only the short state update is locked. Safe in a worker thread."""
+        fresh = self._fetch()
         now = int(time.time())
-        if not self.configured:
-            return decide(None, now=now, configured=False)
         with self._lock:
-            due = force or (now - self._last_refresh) >= self.refresh_seconds
-            fresh = self._fetch() if due else None
+            self._last_attempt = now
+            self._last_ok = fresh is not None
             if fresh is not None:
                 self._cache = fresh
                 self._last_refresh = now
-                self._store_cache(fresh)
-            return decide(self._cache, now=now, configured=True, reachable_status=fresh)
+        if fresh is not None:
+            self._store_cache(fresh)
+        return fresh
+
+    def _kick_background_refresh(self) -> None:
+        """Start a check-in on a daemon thread, at most one at a time. Returns immediately."""
+        with self._lock:
+            if self._refreshing:
+                return
+            self._refreshing = True
+
+        def run():
+            try:
+                self._refresh_once()
+            finally:
+                with self._lock:
+                    self._refreshing = False
+
+        threading.Thread(target=run, name="entitlement-refresh", daemon=True).start()
+
+    # --- public
+
+    def refresh(self, *, force: bool = False) -> Decision:
+        """Synchronous (blocking) check-in when due or forced. Use this to warm the cache at
+        startup and from standalone callers; request handlers should use decision(), which never
+        blocks the caller."""
+        now = int(time.time())
+        if not self.configured:
+            return decide(None, now=now, configured=False)
+        fresh = self._refresh_once() if (force or self._due(now)) else None
+        with self._lock:
+            cache = self._cache
+        return decide(cache, now=now, configured=True, reachable_status=fresh)
 
     def decision(self) -> Decision:
-        """Cheap: refreshes only when the interval has elapsed, otherwise decides from cache."""
-        return self.refresh(force=False)
+        """Non-blocking: return the current cached decision and trigger a background refresh when
+        one is due. Performs no network I/O on the caller's thread, so it is safe to call from an
+        async middleware without blocking the event loop."""
+        now = int(time.time())
+        if not self.configured:
+            return decide(None, now=now, configured=False)
+        if self._due(now):
+            self._kick_background_refresh()
+        with self._lock:
+            cache = self._cache
+        return decide(cache, now=now, configured=True, reachable_status=None)
 
 
 def _verify(api_key: str, message: str, signature: str) -> bool:

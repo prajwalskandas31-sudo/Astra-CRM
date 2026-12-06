@@ -169,6 +169,14 @@ app.include_router(user_directory_log.router)
 app.include_router(research_recommendations.router)
 
 
+# Warm the kill-switch entitlement cache once at boot (off the request path), so a freshly
+# enrolled deployment serves with a real status instead of briefly failing closed. No-op when
+# the deployment is not enrolled (no CONTROL_PLANE_* env).
+@app.on_event("startup")
+def warm_entitlement():
+    entitlement.warm()
+
+
 # Telegram pollers for Trade Call Broadcasts; off when no bots are configured in backend/.env
 @app.on_event("startup")
 def start_broadcast_pollers():

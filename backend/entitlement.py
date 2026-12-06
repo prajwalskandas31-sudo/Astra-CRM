@@ -23,8 +23,19 @@ def enrolled() -> bool:
 
 
 def decision():
-    """Current entitlement decision (cached; refreshes on its own interval)."""
+    """Current entitlement decision. Non-blocking: reads cached state and refreshes in the
+    background, so it is safe to call from the async request path."""
     return _client.decision()
+
+
+def warm() -> None:
+    """One blocking check-in at startup (off the request path) so a freshly enrolled deployment
+    has a real status before serving, instead of briefly failing closed. Best-effort."""
+    if _client.configured:
+        try:
+            _client.refresh(force=True)
+        except Exception:
+            pass
 
 
 def status_for_client() -> dict:
