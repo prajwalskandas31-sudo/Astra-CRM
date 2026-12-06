@@ -6,13 +6,16 @@ from datetime import datetime
 from typing import List, Optional
 from fastapi import FastAPI, Depends, HTTPException, Request, status, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, EmailStr
 
 try:
     from backend import store
     from backend.auth import (create_access_token, get_current_user, require_roles, require_feature, verify_password,
                               set_user_password, validate_password_strength, public_user, is_admin, role_rank,
-                              check_not_locked, record_failure, clear_failures)
+                              check_not_locked, record_failure, clear_failures,
+                              present_role, is_dev_owner, DEV_SUPER_ADMIN, SECRET_KEY, ALGORITHM)
+    from backend import entitlement
     from backend.leegality import router as leegality_router
     from backend.signatures import router as signatures_router
     from backend import broadcasts
@@ -45,7 +48,9 @@ except ImportError:
     import store
     from auth import (create_access_token, get_current_user, require_roles, require_feature, verify_password,
                       set_user_password, validate_password_strength, public_user, is_admin, role_rank,
-                      check_not_locked, record_failure, clear_failures)
+                      check_not_locked, record_failure, clear_failures,
+                      present_role, is_dev_owner, DEV_SUPER_ADMIN, SECRET_KEY, ALGORITHM)
+    import entitlement
     from leegality import router as leegality_router
     from signatures import router as signatures_router
     import broadcasts
@@ -91,6 +96,50 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+# ==========================================
+# SaaS kill switch: entitlement gate
+# ==========================================
+# When the vendor suspends this deployment from the Control Plane, every request is refused with 503
+# EXCEPT: health, the public service-status, the login route (so the owner can still sign in), and CORS
+# preflight. The dev-super-admin (vendor) always passes, so there is always a way back in. Enrolment is
+# opt-in: with no CONTROL_PLANE_* env vars the gate never locks (entitlement.decision() is 'not-enrolled').
+ENTITLEMENT_OPEN_PATHS = ("/api/health", "/api/service-status", "/api/auth/login")
+
+
+def _dev_owner_from_request(request: "Request") -> bool:
+    """True when the request carries a valid token for the hidden dev-super-admin (kill-switch owner)."""
+    auth_header = request.headers.get("authorization") or request.headers.get("Authorization") or ""
+    if not auth_header.lower().startswith("bearer "):
+        return False
+    token = auth_header.split(" ", 1)[1].strip()
+    try:
+        import jwt
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"require": ["exp", "sub"]})
+        user = store.get("users", payload.get("sub") or "")
+        return bool(user) and user.get("tokenVersion", 0) == payload.get("ver") and is_dev_owner(user)
+    except Exception:
+        return False
+
+
+@app.middleware("http")
+async def entitlement_gate(request: Request, call_next):
+    if request.method == "OPTIONS" or request.url.path in ENTITLEMENT_OPEN_PATHS \
+            or not entitlement.decision().locked:
+        return await call_next(request)
+    # Suspended: the vendor (dev-super-admin) still gets through; everyone else is locked out.
+    if _dev_owner_from_request(request):
+        return await call_next(request)
+    info = entitlement.status_for_client()
+    # This gate runs outside the CORS middleware, so echo an allow-origin header or the browser can't read the 503.
+    origin = request.headers.get("origin") or "*"
+    return JSONResponse(status_code=503, content={
+        "suspended": True,
+        "detail": info["message"],
+        "message": info["message"],
+    }, headers={"Access-Control-Allow-Origin": origin})
+
+
 app.include_router(leegality_router)
 app.include_router(signatures_router)
 app.include_router(broadcasts.router)
@@ -118,6 +167,14 @@ app.include_router(user_nism.router)
 app.include_router(user_snapshot.router)
 app.include_router(user_directory_log.router)
 app.include_router(research_recommendations.router)
+
+
+# Warm the kill-switch entitlement cache once at boot (off the request path), so a freshly
+# enrolled deployment serves with a real status instead of briefly failing closed. No-op when
+# the deployment is not enrolled (no CONTROL_PLANE_* env).
+@app.on_event("startup")
+def warm_entitlement():
+    entitlement.warm()
 
 
 # Telegram pollers for Trade Call Broadcasts; off when no bots are configured in backend/.env
@@ -286,6 +343,16 @@ def health_check():
     store.cursor()  # fails (500) when the database is unreachable
     return {"status": "online", "system": "Srinivas CRM FastAPI Backend"}
 
+
+@app.get("/api/service-status")
+def service_status(request: Request):
+    """Public: whether this deployment is suspended and the vendor's message. If the caller is the hidden
+    dev-super-admin, 'bypass' is true so their screen is never locked. The lock screen polls this without a
+    session, so a suspended client can still render the message."""
+    info = entitlement.status_for_client()
+    info["bypass"] = _dev_owner_from_request(request)
+    return info
+
 # Authentication Routes
 def _digits(value: Optional[str]) -> str:
     return "".join(ch for ch in (value or "") if ch.isdigit())
@@ -362,7 +429,8 @@ def login(req: LoginRequest, request: Request):
             "id": user["id"],
             "name": user["name"],
             "email": user["email"],
-            "role": user["role"],
+            # The hidden dev-super-admin is presented as Super Admin to the client (see auth.present_role).
+            "role": present_role(user["role"]),
             "mobile": user["mobile"],
             "employeeId": user["employeeId"],
             "reportingTo": user["reportingTo"]
@@ -392,11 +460,27 @@ def verify_password_endpoint(req: PasswordVerify, current_user: dict = Depends(g
     return {"verified": True}
 
 # Users Directory Routes
+def _guard_dev_owner(target: Optional[dict], current_user: dict) -> None:
+    """Keep the hidden dev-super-admin untouchable by anyone but itself: a client's own Super Admin must
+    not see, edit, disable, re-password or delete it. Answer 404 so its very existence stays hidden."""
+    if target is not None and is_dev_owner(target) and not is_dev_owner(current_user):
+        raise HTTPException(status_code=404, detail="User not found")
+
+
+def _reject_dev_role(role: Optional[str], current_user: dict) -> None:
+    """The dev-super-admin role can never be granted through the API; it exists only via seed_dev_owner.py."""
+    if role == DEV_SUPER_ADMIN and not is_dev_owner(current_user):
+        raise HTTPException(status_code=400, detail="Invalid role.")
+
+
 @app.get("/api/users")
 def get_users(status_filter: Optional[str] = None, current_user: dict = Depends(get_current_user)):
     users = store.all("users")
     if status_filter and status_filter != "All":
         users = [u for u in users if u["status"] == status_filter]
+    # The hidden dev-super-admin (kill-switch owner) is never listed to anyone but itself.
+    if not is_dev_owner(current_user):
+        users = [u for u in users if not is_dev_owner(u)]
     return [public_user(u, current_user) for u in users]
 
 def _next_employee_id() -> str:
@@ -410,6 +494,7 @@ def _next_employee_id() -> str:
 
 @app.post("/api/users")
 def create_user(req: UserCreate, current_user: dict = Depends(require_roles(["Super Admin"]))):
+    _reject_dev_role(req.role, current_user)
     # Rule check for Executive: must have reporting person selected
     if req.role == "Executive" and not req.reportingTo:
         raise HTTPException(status_code=400, detail="Executive Team Selection Rule: Reporting TL/Manager required.")
@@ -555,6 +640,8 @@ def update_user(user_id: str, req: UserUpdate, current_user: dict = Depends(get_
     user = _user(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    _guard_dev_owner(user, current_user)
+    _reject_dev_role(req.role, current_user)
 
     # Only fields whose value actually changes count (the edit form resends unchanged role/email).
     # A blank sent for a field the user never had (e.g. new personal details on older users) is no change either.
@@ -618,6 +705,7 @@ def toggle_user_status(user_id: str, current_user: dict = Depends(require_roles(
     user = _user(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    _guard_dev_owner(user, current_user)
     if user["id"] == current_user["id"]:
         raise HTTPException(status_code=400, detail="You cannot change your own account status.")
     if current_user["role"] != "Super Admin" and role_rank(user["role"]) >= role_rank("Admin"):
@@ -635,6 +723,7 @@ def change_user_password(user_id: str, req: PasswordChange, current_user: dict =
     user = _user(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    _guard_dev_owner(user, current_user)
 
     validate_password_strength(req.newPassword)
     set_user_password(user, req.newPassword)
@@ -647,6 +736,7 @@ def delete_user_with_reassignment(user_id: str, req: LeadReassignDelete, current
     user = _user(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    _guard_dev_owner(user, current_user)
 
     if user["id"] == current_user["id"]:
         raise HTTPException(status_code=400, detail="You cannot delete your own account.")
@@ -671,6 +761,7 @@ def delete_user(user_id: str, current_user: dict = Depends(require_roles(["Super
     user = _user(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    _guard_dev_owner(user, current_user)
     if user["id"] == current_user["id"]:
         raise HTTPException(status_code=400, detail="You cannot delete your own account.")
     if store.all("leads", [user_id]):
