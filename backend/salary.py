@@ -4,9 +4,11 @@ Net Sales come from closed client transactions only: a sale whose client reached
 (E-Signed & Converted, or an Old Client approved in Telegram). A sale counts in the range by the
 Payment Date on its Client Information page.
 
-Each sale's Net Sales are credited to the employees on it: when Sharing Present is on, every
-selected employee gets their share (fixed ₹, or % of Net Sales) and the primary employee (who
-submitted the sale) gets what is left; otherwise the primary employee gets all of it.
+A sale's Net Sales are the Net Sales on its Client Information Page: the user enters the Gross Sales and Net
+Sales is worked out as Gross ÷ C (see sale_amounts()). They are credited to the employees on the sale: when
+Sharing Present is on, every selected employee gets their share (Fixed Value ₹, or % of Net Sales) and the
+primary employee (who submitted the sale) gets what is left; otherwise the primary employee gets all of it.
+The same credits feed all three sub-blocks (Commission, Salary, Salary plus Incentives).
 
 Pay figures come from the Add User page (user["payDetails"], see PAY_DETAIL_FIELDS in main.py):
   Commission              total = Net Sales x Commission %
@@ -132,28 +134,80 @@ def closed_sales(paid_sale_ids: set) -> list:
             if s.get("status") in CLOSED_STATUSES or s.get("id") in paid_sale_ids]
 
 
-def credits(sale: dict) -> list:
-    """[(userId, amount credited)] for one sale's Net Sales: sharers first, the primary employee gets the rest."""
+DEFAULT_C_DIVISOR = 1.18   # Net Sales = Gross Sales ÷ C (Settings → cDivisorFactor), as on the Client Information Page
+
+
+def _c_divisor() -> float:
+    c = _num((store.get("financialSettings", "cDivisorFactor") or {}).get("value"))
+    return c if c > 0 else DEFAULT_C_DIVISOR
+
+
+def _blank(value) -> bool:
+    return value is None or str(value).strip() == ""
+
+
+def sale_amounts(sale: dict) -> tuple:
+    """(Gross Sales, Net Sales) of one sale, as on its Client Information Page.
+
+    The page's own Net Sales comes first (the user enters Gross, Net Sales is Gross ÷ C), then the sale's copy;
+    a sale saved without a Net Sales figure gets it worked out from its Gross Sales the same way."""
     info = _info(sale)
-    net = _num(sale.get("netSales") if sale.get("netSales") not in (None, "") else info.get("netSales"))
+    gross = max(_num(info.get("grossSales") if not _blank(info.get("grossSales")) else sale.get("grossSales")), 0.0)
+    raw = next((v for v in (info.get("netSales"), sale.get("netSales")) if not _blank(v)), None)
+    net = max(_num(raw), 0.0)
+    if net <= 0 and gross > 0:
+        net = round(gross / _c_divisor(), 2)
+    return gross, net
+
+
+def _sharing(sale: dict) -> dict:
+    """The Sharing block saved on the Client Information Page (the sale keeps a mirrored copy)."""
+    for src in (_info(sale).get("employeeSharing"), sale.get("employeeSharing")):
+        if isinstance(src, dict) and "present" in src:
+            return src
+    return {}
+
+
+def credit_lines(sale: dict) -> list:
+    """Who is credited what of one sale's Net Sales, and why.
+
+    With Sharing Present on, each selected employee gets their share first: a Fixed Value (₹) share is that amount,
+    a Percentage share is that % of the sale's Net Sales. The primary employee (who submitted the sale) gets what is
+    left. Shares are never negative and together never more than the Net Sales."""
+    gross, net = sale_amounts(sale)
     primary = sale.get("submittedByUserId") or sale.get("employeeId")
-    sharing = sale.get("employeeSharing") or info.get("employeeSharing") or {}
-    net = max(net, 0.0)
+    sharing = _sharing(sale)
     out = []
     left = net
-    if isinstance(sharing, dict) and sharing.get("present"):
+    if sharing.get("present"):
         pct = sharing.get("mode") == "percentage"
         for share in (sharing.get("shares") or [])[:5]:
             if not isinstance(share, dict) or not share.get("userId"):
                 continue
             value = max(_num(share.get("value")), 0.0)
-            # Never negative, and all shares together never more than the sale's Net Sales
             amount = min(net * min(value, 100.0) / 100 if pct else value, left)
             left -= amount
-            out.append((share["userId"], amount))
+            basis = f"{value:g}% of Net Sales" if pct else f"Fixed ₹{value:,.2f}"
+            out.append({"userId": share["userId"], "amount": amount, "shared": True, "basis": basis})
     if primary:
-        out.append((primary, left))
+        basis = "Remaining after sharing" if out else "Full sale"
+        out.append({"userId": primary, "amount": left, "shared": False, "basis": basis})
+    for line in out:
+        line.update(saleGross=_r2(gross), saleNet=_r2(net))
     return out
+
+
+def credits(sale: dict) -> list:
+    """[(userId, amount credited)] for one sale's Net Sales: sharers first, the primary employee gets the rest."""
+    return [(line["userId"], line["amount"]) for line in credit_lines(sale)]
+
+
+def _line(sale: dict, day: str, line: dict) -> dict:
+    """One row of an employee's transactions: the sale's Gross and Net Sales, how their share was worked out, and
+    what they were credited."""
+    return {"saleId": sale.get("id"), "clientName": sale.get("clientName") or _info(sale).get("clientName") or "",
+            "paymentDate": day, "grossSales": line["saleGross"], "saleNetSales": line["saleNet"],
+            "basis": line["basis"], "credited": _r2(line["amount"]), "role": "Shared" if line["shared"] else "Primary"}
 
 
 def compute(pay_type: str, date_from: str, date_to: str, non_ekyc_users: Optional[set] = None) -> dict:
@@ -170,28 +224,21 @@ def compute(pay_type: str, date_from: str, date_to: str, non_ekyc_users: Optiona
         day = payment_date(sale)
         if not (date_from <= day <= date_to):
             continue
-        primary = sale.get("submittedByUserId") or sale.get("employeeId")
-        for user_id, amount in credits(sale):
+        for line in credit_lines(sale):
+            user_id, amount = line["userId"], line["amount"]
             non_ekyc_by_user[user_id] += amount
             non_ekyc_count[user_id] += 1
             if user_id in non_ekyc_users:
                 net_by_user[user_id] += amount
-                lines_by_user[user_id].append({
-                    "saleId": sale.get("id"), "clientName": sale.get("clientName") or _info(sale).get("clientName") or "",
-                    "paymentDate": day, "credited": _r2(amount),
-                    "role": ("Primary" if user_id == primary else "Shared") + " · Non-eKYC", "nonEkyc": True,
-                })
+                lines_by_user[user_id].append({**_line(sale, day, line), "nonEkyc": True,
+                                               "role": ("Shared" if line["shared"] else "Primary") + " · Non-eKYC"})
     for sale in closed_sales(paid_sale_ids):
         day = payment_date(sale)
         if not (date_from <= day <= date_to):
             continue
-        primary = sale.get("submittedByUserId") or sale.get("employeeId")
-        for user_id, amount in credits(sale):
-            net_by_user[user_id] += amount
-            lines_by_user[user_id].append({
-                "saleId": sale.get("id"), "clientName": sale.get("clientName") or _info(sale).get("clientName") or "",
-                "paymentDate": day, "credited": _r2(amount), "role": "Primary" if user_id == primary else "Shared",
-            })
+        for line in credit_lines(sale):
+            net_by_user[line["userId"]] += line["amount"]
+            lines_by_user[line["userId"]].append(_line(sale, day, line))
 
     branches = {b.get("id"): b.get("name", "") for b in store.all("branches")}
     rows = []

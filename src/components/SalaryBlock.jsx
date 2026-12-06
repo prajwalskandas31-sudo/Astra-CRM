@@ -479,9 +479,9 @@ export const SalaryBlock = () => {
                               {r.transactions.length === 0 ? (
                                 <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>No closed client transactions in this month.</span>
                               ) : (
-                                <table className="crm-table" style={{ fontSize: '0.78rem', width: 'auto', minWidth: '420px', flex: '1 1 420px' }}>
+                                <table className="crm-table" style={{ fontSize: '0.78rem', width: 'auto', minWidth: '640px', flex: '1 1 640px' }}>
                                   <thead>
-                                    <tr><th>Payment Date</th><th>Client</th><th>Sale</th><th>Credited as</th><th style={num}>Net Sales credited</th></tr>
+                                    <tr><th>Payment Date</th><th>Client</th><th>Sale</th><th style={num}>Gross Sales</th><th style={num}>Sale Net Sales</th><th>Credited as</th><th>Share</th><th style={num}>Net Sales credited</th></tr>
                                   </thead>
                                   <tbody>
                                     {r.transactions.map((t, i) => (
@@ -489,7 +489,10 @@ export const SalaryBlock = () => {
                                         <td style={{ whiteSpace: 'nowrap' }}>{t.paymentDate}</td>
                                         <td style={{ whiteSpace: 'nowrap' }}>{t.clientName || '—'}</td>
                                         <td style={{ fontFamily: 'monospace', whiteSpace: 'nowrap' }}>{t.saleId}</td>
+                                        <td style={num}>{t.grossSales == null ? '—' : money(t.grossSales)}</td>
+                                        <td style={num}>{t.saleNetSales == null ? '—' : money(t.saleNetSales)}</td>
                                         <td style={{ whiteSpace: 'nowrap' }}>{t.role}</td>
+                                        <td style={{ whiteSpace: 'nowrap' }}>{t.basis || '—'}</td>
                                         <td style={num}>{money(t.credited)}</td>
                                       </tr>
                                     ))}

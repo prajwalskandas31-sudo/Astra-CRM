@@ -125,8 +125,8 @@ export const exportIndividual = (payType, month, rows, settings) => {
     const fields = employeeFields(payType, r, settings);
     const b = reportSheet().title(`${r.name} - ${payType}`).subtitle(month)
       .header(['Field', 'Value']).rows(fields.slice(0, -1)).total(fields[fields.length - 1]);
-    b.blank().section('Closed client transactions').header(['Payment Date', 'Client', 'Sale', 'Credited as', 'Net Sales credited']);
-    (r.transactions || []).forEach(t => b.body([t.paymentDate, t.clientName || '', t.saleId, t.role, money(t.credited)]));
+    b.blank().section('Closed client transactions').header(['Payment Date', 'Client', 'Sale', 'Gross Sales', 'Sale Net Sales', 'Credited as', 'Share', 'Net Sales credited']);
+    (r.transactions || []).forEach(t => b.body([t.paymentDate, t.clientName || '', t.saleId, money(t.grossSales), money(t.saleNetSales), t.role, t.basis || '', money(t.credited)]));
     if (!(r.transactions || []).length) b.note('None in this month');
     b.blank().section('Settings applied').header(['Setting', `Value for ${month}`]).rows(settingsRows(settings));
     const sheet = b.build({ cols: [44, 24, 16, 14, 20] });

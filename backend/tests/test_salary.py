@@ -248,3 +248,51 @@ def test_rows_carry_bank_details_for_the_exports(data):
     rows = by_id(get(data, "Commission"))
     assert rows["sal-c2"]["bank"] == {"accountNumber": "001234567890123", "ifscCode": "HDFC0000123", "nameAndBranch": "HDFC, MG Road"}
     assert rows["sal-c1"]["bank"] == {"accountNumber": "", "ifscCode": "", "nameAndBranch": ""}
+
+
+# ---------------------------------------------------------------- Net Sales from the Client Information Page
+
+def test_net_sales_come_from_the_client_information_page(crm):
+    sal = crm.main.salary
+    # The page's own Net Sales wins over a stale copy on the sale
+    page = {"id": "N1", "submittedByUserId": "p", "netSales": "1000",
+            "fullClientInfo": {"grossSales": "118000", "netSales": "100000.00"}}
+    assert sal.sale_amounts(page) == (118000, 100000)
+    # Saved without a Net Sales figure: worked out from the Gross Sales (Gross ÷ C)
+    gross_only = {"id": "N2", "submittedByUserId": "p", "fullClientInfo": {"grossSales": "50000"}}
+    assert sal.sale_amounts(gross_only) == (50000, 42372.88)
+    assert dict(sal.credits(gross_only)) == {"p": 42372.88}
+    crm.store.put("financialSettings", "cDivisorFactor", {"id": "cDivisorFactor", "value": 1.25})
+    try:
+        assert sal.sale_amounts(gross_only)[1] == 40000
+    finally:
+        crm.store.delete("financialSettings", "cDivisorFactor")
+
+
+def test_sharing_by_fixed_value_and_percentage_credits_every_user_in_all_sub_blocks(crm):
+    s = crm.store
+    s.delete_many("sales", [d["id"] for d in s.all("sales")])
+    for u in (user("sh-c", "Share Comm", "Commission", commissionPercent=10),
+              user("sh-s", "Share Sal", "Salary", fixedSalary=20000, targetValue=30000),
+              user("sh-p", "Share Plus", "Salary plus Incentives", fixedSalary=25000, targetValue=10000, incentivePercent=10)):
+        s.put("users", u["id"], u)
+    pct = {"present": True, "mode": "percentage", "shares": [{"userId": "sh-s", "value": 40}, {"userId": "sh-p", "value": 10}]}
+    fixed = {"present": True, "mode": "fixed", "shares": [{"userId": "sh-s", "value": 5000}, {"userId": "sh-p", "value": 7500}]}
+    # ₹1,18,000 gross → ₹1,00,000 net; ₹59,000 gross → ₹50,000 net (both entered on the Client Information Page)
+    for sid, gross, net, sharing in (("SH1", "118000", "100000.00", pct), ("SH2", "59000", "50000.00", fixed)):
+        s.put("sales", sid, {"id": sid, "clientName": sid, "submittedByUserId": "sh-c", "status": "E-Signed & Converted",
+                             "grossSales": gross, "netSales": net, "employeeSharing": sharing,
+                             "fullClientInfo": {"paymentDate": "2026-12-05", "grossSales": gross, "netSales": net,
+                                                "employeeSharing": sharing}})
+    comm = by_id(get(crm, "Commission", month="2026-12"))["sh-c"]
+    assert comm["netSales"] == 50000 + 37500 and comm["totalSalary"] == 8750
+    sal_row = by_id(get(crm, "Salary", month="2026-12"))["sh-s"]
+    assert sal_row["netSales"] == 40000 + 5000 and sal_row["status"] == "Eligible for Salary"
+    plus = by_id(get(crm, "Salary plus Incentives", month="2026-12"))["sh-p"]
+    assert plus["netSales"] == 10000 + 7500 and plus["incentive"] == 750 and plus["totalSalary"] == 25750
+    # Every user together is credited exactly the sales' Net Sales, never the full sale each
+    assert comm["netSales"] + sal_row["netSales"] + plus["netSales"] == 150000
+    lines = {t["saleId"]: t for t in sal_row["transactions"]}
+    assert lines["SH1"]["basis"] == "40% of Net Sales" and lines["SH1"]["saleNetSales"] == 100000
+    assert lines["SH2"]["basis"] == "Fixed ₹5,000.00" and lines["SH2"]["grossSales"] == 59000
+    assert {t["basis"] for t in comm["transactions"]} == {"Remaining after sharing"}
