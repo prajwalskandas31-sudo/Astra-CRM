@@ -97,8 +97,9 @@ class Policy:
 
 # Exact values the CRM screens use when a sale is submitted, and when one is sent back.
 # Old Client sales skip the Super Admin queue: they wait for the Telegram review link (old_client_review.py).
+OLD_CLIENT_AWAITING = "Old Client - Awaiting Approval"
 NEW_SALE_STATUSES = {"Pending Super Admin Review", "Pending Super Admin Approval", sale_review.AWAITING_STATUS,
-                     "Old Client - Awaiting Approval"}
+                     OLD_CLIENT_AWAITING}
 NEW_SALE_STAGES = {None, "", "Under Review by Super Admin", "Sale Submitted", sale_review.AWAITING_STAGE,
                    "Awaiting Telegram Approval (Old Client)"}
 OPEN_SALE_STATUSES = NEW_SALE_STATUSES | {"Rejected by Super Admin", "Rejected", sale_review.REJECTED_STATUS,
@@ -122,8 +123,10 @@ def _sale_check(user: dict, old: Optional[dict], new: Optional[dict]) -> Optiona
     if old is None:
         if new.get("status") not in NEW_SALE_STATUSES or new.get("stage") not in NEW_SALE_STAGES:
             return "New sales must start as pending Super Admin review."
-        # While the Telegram review group is on, it decides what reaches the Super Admin queue
-        if sale_review.enabled() and new.get("status") != sale_review.AWAITING_STATUS:
+        # While the Telegram review group is on, it decides what reaches the Super Admin queue. An Old Client
+        # sale has its own Telegram review (old_client_review.py) and never enters that queue, so it starts as
+        # "Old Client - Awaiting Approval"; rejecting it here left its approval with no sale to update.
+        if sale_review.enabled() and new.get("status") not in (sale_review.AWAITING_STATUS, OLD_CLIENT_AWAITING):
             return "New sales must first be approved in the Telegram review group."
         return client_lock.submission_error(new)
     if not _open_sale(old):

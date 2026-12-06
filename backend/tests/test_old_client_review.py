@@ -179,6 +179,22 @@ def test_executive_may_create_an_old_client_sale_but_not_move_it(crm):
     assert push(crm, tok, "sales", [{**sale, "status": "Old Client - Approved", "stage": "Invoice Emailed"}])["rejected"]["sales"]
 
 
+def test_old_client_sale_reaches_the_server_while_the_telegram_review_group_is_on(crm, monkeypatch):
+    # Regression: with the New Client review group on, a non-Super-Admin's Old Client sale was rejected by sync,
+    # so its Telegram approval found no sale and it never counted in the Salary Block.
+    from backend.tests.test_sync import push
+    monkeypatch.setenv("SALE_REVIEW_BOT_TOKEN", "999:test")
+    tok = crm.token(EXEC)
+    sale = {"id": "SL-OC-TG", "submittedByUserId": "usr-3", "clientType": "Old Client",
+            "status": "Old Client - Awaiting Approval", "stage": "Awaiting Telegram Approval (Old Client)"}
+    assert not push(crm, tok, "sales", [sale])["rejected"]["sales"]
+    assert crm.store.get("sales", "SL-OC-TG")["status"] == "Old Client - Awaiting Approval"
+    # A New Client sale must still go through the review group first
+    new_client = {"id": "SL-NC-TG", "submittedByUserId": "usr-3", "status": "Pending Super Admin Review",
+                  "stage": "Under Review by Super Admin"}
+    assert push(crm, tok, "sales", [new_client])["rejected"]["sales"]
+
+
 def test_invoice_words_and_numbers(crm):
     inv = crm.invoice
     assert inv.in_words(25000) == "Indian Rupee Twenty-Five Thousand Only"
