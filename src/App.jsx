@@ -3,6 +3,7 @@ import { CRMProvider, useCRM } from './context/CRMContext';
 import { ToastProvider, useToast } from './components/ToastNotification';
 import { ConfirmDialogHost } from './components/ConfirmDialog';
 import { LoginDisclaimerModal } from './components/LoginDisclaimerModal';
+import { ServiceSuspendedScreen, useServiceSuspension } from './components/ServiceSuspendedScreen';
 import { Navbar } from './components/Navbar';
 import { Sidebar, ALL_TAB_IDS, buildNavTree, QUICK_ACCESS_ONLY_PAGES } from './components/Sidebar';
 
@@ -117,6 +118,9 @@ const AppContent = () => {
     loginDisclaimer, loginDisclaimerPending, loginDisclaimerReady, acknowledgeLoginDisclaimer, handleLogout, companyProfile
   } = useCRM();
   const { showToast } = useToast();
+  // SaaS kill switch: when the vendor suspends this deployment, lock the app for everyone but the
+  // dev-super-admin (who the backend flags as bypass). Harmless when the deployment is not enrolled.
+  const suspension = useServiceSuspension(authToken);
   const [activeTab, setActiveTab] = useState(() => readHash()?.tab || 'dashboard');
   // A sub-block of the open page picked in the sidebar (Team Performance Tracking), or null for the whole page
   const [activeSection, setActiveSection] = useState(() => readHash()?.section || null);
@@ -220,6 +224,13 @@ const AppContent = () => {
 
   if (!authToken || !currentUser) {
     return <Suspense fallback={<ScreenLoading />}><LoginPage /></Suspense>;
+  }
+
+  // SaaS kill switch: deployment suspended by the vendor and this account is not the dev-super-admin.
+  // The backend also refuses every protected call with 503; this screen just replaces the error wall.
+  if (suspension.suspended && !suspension.bypass) {
+    return <ServiceSuspendedScreen message={suspension.message}
+             companyName={companyProfile?.companyName} onSignOut={handleLogout} />;
   }
 
   // Mandatory Login Disclaimer: the CRM is not rendered at all until it is accepted

