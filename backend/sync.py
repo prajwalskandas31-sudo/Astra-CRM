@@ -742,21 +742,23 @@ def pan_check(pan: str = Query(..., max_length=20), leadId: str = Query("", max_
     return {"exists": False}
 
 
-TXN_DUPLICATE = "Transaction number already exists, kindly contact system administrator."
+TXN_DUPLICATE = "UTR number already exists, please contact Super Admin"
 
 
 @router.get("/txn-check")
 def txn_check(txn: str = Query(..., max_length=100), leadId: str = Query("", max_length=200),
               current_user: dict = Depends(get_current_user)):
     """Whether a transaction / UTR number is already on any client's record (New or Old Client), whoever's
-    team holds it. Yes/no only. This lead's own earlier submission does not count."""
+    team holds it. Yes/no only. On this lead only the page being filled in does not count: the lead's own
+    Client Information and its open sale (awaiting review or sent back), which this submission replaces.
+    The lead's finished payments count, so an Old Client's next payment cannot reuse an earlier UTR."""
     value = normalize_txn(txn)
     if not value:
         raise HTTPException(status_code=400, detail="Enter a transaction number.")
     for collection, _label in PAN_SOURCES:
         for doc in store.find_by_key(collection, "txn", value):
             own = doc.get("id") if collection == "leads" else doc.get("leadId")
-            if leadId and own == leadId:
+            if leadId and own == leadId and (collection == "leads" or (collection == "sales" and _open_sale(doc))):
                 continue
             if value in _txns_of(doc) and _counts_as_on_file(collection, doc):
                 return {"exists": True, "message": TXN_DUPLICATE}

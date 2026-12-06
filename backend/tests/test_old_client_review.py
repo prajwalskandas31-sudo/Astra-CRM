@@ -125,7 +125,7 @@ def test_anyone_with_the_link_approves_and_only_the_invoice_is_emailed(oc):
     assert "Approved by Srinivas" in crm.client.get(path).text
 
 
-def test_failed_email_can_be_retried_with_the_same_invoice_number(oc, monkeypatch):
+def test_failed_email_still_approves_and_the_invoice_can_be_resent(oc, monkeypatch):
     crm, m, calls, mails = oc
     submit(crm)
     path = link_from(calls)
@@ -134,15 +134,23 @@ def test_failed_email_can_be_retried_with_the_same_invoice_number(oc, monkeypatc
         raise HTTPException(status_code=502, detail="mail server down")
     monkeypatch.setattr(crm.email_kit, "_smtp_send", down)
     res = crm.client.post(f"{path}/approve", data={"reviewer": "Srinivas"})
-    assert res.status_code == 502 and "mail server down" in res.text
+    assert res.status_code in (200, 303)
     record = crm.store.get(m.REVIEWS, m._hash(path.rsplit("/", 1)[1]))
-    assert record["status"] == "pending"
-    first_number = record["invoiceNumber"]
+    assert record["status"] == "approved" and record["emailError"] and not record.get("emailedTo")
+    assert crm.store.get(m.INVOICE_PDFS, record["id"])["data"]
+    sale = crm.store.get("sales", "SL-OC")
+    assert sale["status"] == m.STATUS_APPROVED and sale["invoiceNumber"] == record["invoiceNumber"]
+    assert "mail server down" in sale["invoiceEmailError"]
+    assert "not emailed" in crm.client.get(path).text
+    failures = crm.store.get_value(crm.email_kit.FAILURES, [])
+    assert failures[-1]["reviewId"] == record["id"]
 
     monkeypatch.setattr(crm.email_kit, "_smtp_send", lambda settings, msg: mails.append(msg))
-    crm.client.post(f"{path}/approve", data={"reviewer": "Srinivas"})
+    res = crm.client.post(f"/api/client-info/old-client/reviews/{record['id']}/resend-invoice", headers=bearer(crm.token("admin@company.com")))
+    assert res.status_code == 200, res.text
     record = crm.store.get(m.REVIEWS, record["id"])
-    assert record["status"] == "approved" and record["invoiceNumber"] == first_number and len(mails) == 1
+    assert record["emailedTo"] and not record.get("emailError") and len(mails) == 1
+    assert "invoiceEmailError" not in crm.store.get("sales", "SL-OC")
 
 
 def test_decline_sends_the_sale_back(oc):

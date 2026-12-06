@@ -78,6 +78,7 @@ export const buildSubscriptionHistory = ({
       endDate: p.serviceEndDate || '',
       status: expired ? SUB_EXPIRED : SUB_ACTIVE,
       amount: p.grossSales || '',
+      paymentDate: dateKey(p.paymentDate) || p.serviceStartDate || '',
       saleId: p.saleId || null
     });
   }
@@ -105,7 +106,8 @@ export const buildSubscriptionHistory = ({
       status: done ? statusFromEnd(endDate, today) : SUB_PENDING,
       pendingStage: done ? '' : (s.stage || s.status || ''),
       expiryInherited: !!(s.expiryInherited || info.expiryInherited),
-      amount: s.grossSales || '',
+      amount: s.grossSales || info.grossSales || s.amount || '',
+      paymentDate: dateKey(info.paymentDate) || dateKey(s.paymentDate) || dateKey(s.date) || startDate,
       saleId: s.id
     });
   }
@@ -122,7 +124,32 @@ export const buildSubscriptionHistory = ({
  * Rejected/declined sales and this lead's open sale are not in the history, so they never count.
  */
 export const totalPaidAmount = (history) =>
-  Math.round((history || []).reduce((sum, e) => sum + (parseFloat(e.amount) || 0), 0) * 100) / 100;
+  Math.round((history || []).reduce((sum, e) => sum + parseAmount(e.amount), 0) * 100) / 100;
+
+/** "₹50,000", "50,000.50", 50000 -> a number (0 when there is none). */
+export const parseAmount = (value) => {
+  const n = parseFloat(String(value ?? '').replace(/[^0-9.-]/g, ''));
+  return Number.isFinite(n) ? n : 0;
+};
+
+const shiftYear = (key, years) => {
+  const [y, m, d] = key.split('-').map(Number);
+  const dt = new Date(y + years, m - 1, d);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+};
+
+/**
+ * What the client paid in the one-year validity period ending today (by Payment Date): the total and the
+ * period. The Old Client payment limit in Settings applies to this, not to every payment ever made.
+ */
+export const paidWithinYear = (history, today = todayKey()) => {
+  const from = shiftYear(today, -1);
+  const inYear = (history || []).filter(e => {
+    const day = e.paymentDate || e.startDate || '';
+    return day && day > from && day <= today;
+  });
+  return { total: totalPaidAmount(inYear), from, to: today, count: inYear.length };
+};
 
 /** Active subscriptions a new payment can join: one per expiry date, the latest first. */
 export const activeSubscriptions = (history) => {

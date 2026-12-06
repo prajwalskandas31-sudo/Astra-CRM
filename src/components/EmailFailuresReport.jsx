@@ -2,9 +2,9 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { tableSheet, writeReport } from '../lib/reportExcel';
 import { useToast } from './ToastNotification';
-import { MailX, RefreshCw, Download, CheckCircle2, AlertCircle, Clock, Search, Undo2, X } from 'lucide-react';
+import { MailX, RefreshCw, Download, CheckCircle2, AlertCircle, Clock, Search, Undo2, X, Send } from 'lucide-react';
 import {
-  getEmailFailures, scanEmailBounces, markEmailFailureReviewed, unmarkEmailFailureReviewed
+  getEmailFailures, scanEmailBounces, markEmailFailureReviewed, unmarkEmailFailureReviewed, resendOldClientInvoice
 } from '../services/emailService';
 import { promptAsync } from './ConfirmDialog';
 import { useCanDownload } from '../lib/downloadAccess';
@@ -94,6 +94,19 @@ export const EmailFailuresReport = () => {
       (!q || [r.clientName, r.to, r.error, r.subject].some(v => String(v || '').toLowerCase().includes(q)))
     );
   }, [data, filter, source, query]);
+
+  const resend = async (row) => {
+    setBusyId(row.id);
+    try {
+      const res = await resendOldClientInvoice(row.reviewId);
+      showToast(`Invoice emailed to ${res.emailedTo || 'the client'}.`, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      try { setData(await getEmailFailures()); } catch { /* keep the current rows */ }
+      setBusyId('');
+    }
+  };
 
   const review = async (row) => {
     let note = '';
@@ -250,6 +263,12 @@ export const EmailFailuresReport = () => {
                               Reviewed by {r.review.by}, {when(r.review.at)}
                               {r.review.note && <div style={{ fontStyle: 'italic' }}>“{r.review.note}”</div>}
                             </div>
+                          )}
+                          {!r.resolved && r.reviewId && r.source === 'Old Client Invoice' && (
+                            <button type="button" className="btn-primary" style={{ ...btn, padding: '3px 8px', fontSize: '0.74rem', marginTop: '4px', marginRight: '6px' }}
+                              disabled={busyId === r.id} onClick={() => resend(r)} title="Email the same invoice to the client again">
+                              <Send size={12} /> Resend invoice
+                            </button>
                           )}
                           {!r.resolved && (
                             <button type="button" className="btn-secondary" style={{ ...btn, padding: '3px 8px', fontSize: '0.74rem', marginTop: '4px' }}

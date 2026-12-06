@@ -232,8 +232,10 @@ def _rows() -> list:
                 resolved = f"Invoice emailed to {assignment.get('emailedTo') or 'the client'}"
         elif f.get("reviewId"):
             review = store.get(old_client_review.REVIEWS, f["reviewId"]) or {}
-            if review.get("status") == "approved":
-                resolved = f"Invoice emailed to {review.get('emailedTo') or 'the client'}"
+            # Approved without the email (the approval never waits for it): resolved once it is resent
+            emailed_at = review.get("emailedAt")
+            if review.get("status") == "approved" and review.get("emailedTo") and (not emailed_at or emailed_at >= f.get("at", "")):
+                resolved = f"Invoice emailed to {review.get('emailedTo')}"
         rows.append({**f, "kind": "Not sent", "resolved": resolved})
 
     expiry_state = store.get_value(service_expiry.SENT, {}) or {}

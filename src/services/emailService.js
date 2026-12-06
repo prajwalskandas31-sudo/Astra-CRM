@@ -90,3 +90,7 @@ export const markEmailFailureReviewed = (id, note) =>
 
 export const unmarkEmailFailureReviewed = (id) =>
   json(`/email/failures/${encodeURIComponent(id)}/review`, { method: 'DELETE' });
+
+/** Email an approved Old Client invoice again (the same PDF and number); Super Admin / Admin only. */
+export const resendOldClientInvoice = (reviewId) =>
+  json(`/client-info/old-client/reviews/${encodeURIComponent(reviewId)}/resend-invoice`, { method: 'POST' });
