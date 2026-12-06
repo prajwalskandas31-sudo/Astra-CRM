@@ -37,11 +37,13 @@ from pydantic import BaseModel, Field
 try:
     from backend import store, salary, pdf_tables
     from backend.auth import get_current_user, ensure_can_download, granted_features
+    from backend.client_names import display_name
 except ImportError:
     import store
     import salary
     import pdf_tables
     from auth import get_current_user, ensure_can_download, granted_features
+    from client_names import display_name
 
 
 FEATURE_ID = "running-account"
@@ -166,7 +168,7 @@ def client_entries() -> list:
         if not DATE_RE.match(day) or not sale.get("id"):
             continue
         info = salary._info(sale)
-        name = " ".join(x for x in (info.get("clientPrefix"), sale.get("clientName") or info.get("clientName")) if x).strip() or "Client"
+        name = display_name(info, sale) or "Client"
         service = info.get("serviceName") or sale.get("serviceOpted") or "the service"
         net = sale.get("netSales") if sale.get("netSales") not in (None, "") else info.get("netSales")
         out.append(_entry(f"sale:{sale['id']}", CLIENT, "clientPayment", day,

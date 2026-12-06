@@ -29,12 +29,14 @@ from pydantic import BaseModel, Field
 try:
     from backend import store, invoice, email_kit, salary
     from backend.auth import get_current_user, ensure_can_download, granted_features
+    from backend.client_names import display_name
 except ImportError:
     import store
     import invoice
     import email_kit
     import salary
     from auth import get_current_user, ensure_can_download, granted_features
+    from client_names import display_name
 
 
 FEATURE_ID = "extended-service"
@@ -173,7 +175,7 @@ def qualifying(limit: float, today: Optional[date] = None) -> dict:
         signed = sorted(s["eSignDate"] for s in c["sales"] if s["eSignDate"])
         rows.append({
             **c,
-            "clientName": " ".join(x for x in (info.get("clientPrefix"), info.get("clientName") or sale.get("clientName")) if x),
+            "clientName": display_name(info, fallback=sale.get("clientName")),
             "panNumber": info.get("panNumber") or sale.get("panNumber") or "",
             "phone": info.get("phone1") or sale.get("phone1") or "",
             "email": info.get("email") or sale.get("email") or "",
@@ -315,7 +317,7 @@ def _email(record: dict, pdf: bytes) -> dict:
     if not email_kit.EMAIL_RE.match(to):
         raise HTTPException(status_code=400, detail="No valid Email ID on the client's Client Information Page.")
     company = email_kit._company_name()
-    name = " ".join(x for x in (d.get("clientPrefix"), d.get("clientName")) if x) or "Client"
+    name = display_name(d) or "Client"
     service = " ".join(x for x in (d.get("serviceName"), f"({d['serviceTenure']})" if d.get("serviceTenure") else "") if x)
     until = record.get("serviceEndDate")
     validity = f"The service runs until {date.fromisoformat(until).strftime('%d %b %Y')}.\n\n" if until else ""

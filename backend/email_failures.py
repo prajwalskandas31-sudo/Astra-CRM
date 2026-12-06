@@ -27,6 +27,7 @@ from pydantic import BaseModel
 try:
     from backend import store, email_kit, service_expiry, old_client_review, extended_service
     from backend.auth import require_roles
+    from backend.client_names import display_name
 except ImportError:
     import store
     import email_kit
@@ -34,6 +35,7 @@ except ImportError:
     import old_client_review
     import extended_service
     from auth import require_roles
+    from client_names import display_name
 
 router = APIRouter(prefix="/api/email/failures", tags=["email"])
 read_roles = require_roles(["Super Admin", "Admin"])
@@ -293,7 +295,7 @@ def delivery_rows() -> list:
         if r.get("status") == "approved" and r.get("emailedTo"):
             d = r.get("details") or {}
             rows.append({"id": r["id"], "at": r.get("decidedAt") or "", "emailType": "Old Client Invoice",
-                         "clientName": " ".join(x for x in (d.get("clientPrefix"), d.get("clientName")) if x),
+                         "clientName": display_name(d),
                          "to": r["emailedTo"], "from": r.get("sentFrom") or "", "status": "Sent", "kind": "Delivered to mail server",
                          "detail": f"Invoice {r.get('invoiceNumber') or ''}".strip(), "by": r.get("decidedBy") or "",
                          "saleId": r.get("saleId") or "", "resolved": ""})

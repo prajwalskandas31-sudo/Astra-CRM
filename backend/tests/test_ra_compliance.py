@@ -200,3 +200,29 @@ def test_client_register_from_the_crm(crm_clean):
         s.set_value("welcomeKitLog", kit_log)
         for collection, ids in made.items():
             s.delete_many(collection, ids)
+
+
+def test_firm_client_is_registered_under_the_firm_name(crm_clean):
+    """A Non-Individual client goes by its Firm Name, not the person who registered it."""
+    crm = crm_clean
+    s = crm.store
+    s.put("sales", "s-firm", {"id": "s-firm", "clientType": "New Client", "eSignStatus": "Completed", "eSignedAt": "2026-11-20T06:00:00+00:00",
+          "clientName": "Island Dreams Resort", "contactPerson": "Laxmipathi",
+          "fullClientInfo": {"clientCategory": "Non-Individual", "clientPrefix": "Mr.", "clientName": "Laxmipathi",
+                             "firmName": "Island Dreams Resort", "panNumber": "AAFFI1234K", "serviceName": "Stock Cash",
+                             "grossSales": "5900", "paymentDate": "2026-11-19"}})
+    try:
+        rows = crm.client.get(f"{URL}/crm-clients", params={"month": "2026-11"}, headers=bearer(crm.token(SA))).json()["rows"]
+        assert [r["name"] for r in rows] == ["Island Dreams Resort"]
+    finally:
+        s.delete_many("sales", ["s-firm"])
+
+
+def test_display_name_rule():
+    from backend.client_names import display_name
+    firm = {"clientCategory": "Non-Individual", "clientPrefix": "Mr.", "clientName": "Laxmipathi", "firmName": "Island Dreams Resort"}
+    assert display_name(firm) == "Island Dreams Resort"
+    assert display_name({**firm, "firmName": ""}) == "Mr. Laxmipathi"
+    assert display_name({**firm, "clientCategory": "Individual"}) == "Mr. Laxmipathi"
+    assert display_name({}, {"clientName": "From Sale"}) == "From Sale"
+    assert display_name({"clientPrefix": "Ms."}, fallback="Asha") == "Ms. Asha"

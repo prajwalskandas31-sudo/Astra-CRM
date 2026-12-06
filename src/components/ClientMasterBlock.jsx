@@ -12,6 +12,7 @@ import {
   CheckCircle2, XCircle, Send, Lock, FolderArchive
 } from 'lucide-react';
 import { useCanDownload } from '../lib/downloadAccess';
+import { clientDisplayName } from '../lib/clientName';
 
 // Client Master: look a client up by PAN or mobile number (backend/client_master.py).
 
@@ -624,7 +625,7 @@ export const ClientMasterBlock = () => {
   };
   const lastEdit = result?.submissions?.[0]?.lastEdit;
   const getInvoice = (inv) => downloadInvoice(inv).catch(err => showToast(err.message, 'error'));
-  const name = result && ([result.client.clientPrefix, result.client.clientName].filter(Boolean).join(' ') || result.client.firmName || 'Client');
+  const name = result && (clientDisplayName(result.client) || result.client.firmName || 'Client');
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
