@@ -89,6 +89,22 @@ def test_only_super_admin_approves_sales(crm, tok):
     assert ids(pull(crm, tok["other"], "sales"), "sales") == set()
 
 
+def test_approved_old_client_sale_is_locked_even_while_its_status_lags(crm, tok):
+    # An Old Client sale, still "awaiting" because the best-effort post-approval status update lagged.
+    sale = {"id": "oc-lock", "submittedByUserId": "usr-3", "clientType": "Old Client",
+            "status": "Old Client - Awaiting Approval", "stage": "Awaiting Telegram Approval (Old Client)",
+            "netSales": 10000}
+    assert not push(crm, tok["exec"], "sales", [sale])["rejected"]["sales"]
+    # The Telegram review was approved server-side (oldClientReviews is server-only, never pushed by a browser).
+    crm.store.put("oldClientReviews", "rev-oc", {"id": "rev-oc", "saleId": "oc-lock", "status": "approved"})
+    # The submitter must no longer be able to inflate the net sale value credited to their own pay...
+    assert push(crm, tok["exec"], "sales", [{**sale, "netSales": 999999}])["rejected"]["sales"]
+    assert push(crm, tok["exec"], "sales", deletes=["oc-lock"])["rejected"]["sales"]
+    # ...the stored value is untouched, while a Super Admin can still correct it.
+    assert crm.store.get("sales", "oc-lock")["netSales"] == 10000
+    assert not push(crm, tok["sa"], "sales", [{**sale, "netSales": 12000}])["rejected"]["sales"]
+
+
 def test_admin_only_and_config_collections(crm, tok):
     assert push(crm, tok["exec"], "masterRecords", [{"id": "mr-1", "phone": "9000000001"}])["rejected"]["masterRecords"]
     assert pull(crm, tok["exec"], "masterRecords")["collections"]["masterRecords"]["items"] == []

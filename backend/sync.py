@@ -110,10 +110,28 @@ def _open_sale(sale: Optional[dict]) -> bool:
     return (sale or {}).get("status") in OPEN_SALE_STATUSES
 
 
+# Server-only collection written by the Telegram approval flow (old_client_review.py); it is not in
+# POLICIES, so a browser can neither create nor edit one. An approved review is a final approval that
+# salary.closed_sales() credits to payroll, so the sale it names must be locked to all but the Super
+# Admin even when the sale's own status still reads "Old Client - Awaiting Approval" (the best-effort
+# status update can lag). Without this lock, the submitter could keep editing an approved-but-awaiting
+# sale and inflate the net sale value credited to their own pay.
+OLD_CLIENT_REVIEWS = "oldClientReviews"
+
+
+def _has_approved_old_client_review(sale_id: Optional[str]) -> bool:
+    if not sale_id:
+        return False
+    return any(r.get("status") == "approved" and r.get("saleId") == sale_id
+               for r in store.all(OLD_CLIENT_REVIEWS))
+
+
 def _sale_check(user: dict, old: Optional[dict], new: Optional[dict]) -> Optional[str]:
     # Review, approval and e-sign are Super Admin actions (the Leegality endpoints are Super Admin only)
     if user["role"] == "Super Admin":
         return None
+    if _has_approved_old_client_review((old or new or {}).get("id")):
+        return "This sale's Old Client approval is final; only a Super Admin can change it."
     if new is None:
         # One-time submission: a New Client sale waiting for its review cannot be withdrawn or replaced
         if old.get("status") in client_lock.REVIEW_PENDING and client_lock.is_new_client(old):
