@@ -213,6 +213,52 @@ def test_signed_agreement_is_attached_once_esign_is_completed(crm, sa, smtp, mon
     assert log[0]["saleId"] == "sale-signed" and log[0]["agreementAttached"] is True
 
 
+def add_invoice(crm, sale_id, number="UNITEB/2026/001", pdf=b"%PDF invoice"):
+    """What the Invoice Block stores when an invoice is generated for a sale (server-side, by sale id)."""
+    crm.store.put("clientInvoices", sale_id, {"id": sale_id, "number": number, "kind": 1})
+    crm.store.put("clientInvoiceFiles", sale_id, {"id": sale_id, "data": b64(pdf)})
+
+
+def test_generated_invoice_is_attached_to_the_welcome_kit(crm, sa, smtp, monkeypatch):
+    configure(crm, sa)
+    clear_slots(crm, sa)
+    upload(crm, sa, 1, "Welcome Letter.pdf", b"letter")
+    add_sale(crm, "sale-inv", eSignStatus="Completed", eSignDocumentId="DOC-INV")
+    dispatched(crm, "sale-inv", "DOC-INV", status="COMPLETED")
+    monkeypatch.setattr(crm.leegality, "fetch_completed_pdf", lambda doc, kind: ("COMPLETED", b"%PDF signed"))
+    monkeypatch.setattr(crm.leegality, "kyc_documents", lambda *a: [])
+    add_invoice(crm, "sale-inv", number="UNITEB/2026/007", pdf=b"%PDF the-invoice")
+
+    res = crm.client.post("/api/email/welcome-kit/send", json={"saleId": "sale-inv"}, headers=sa)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["invoiceAttached"] is True and body["invoiceNumber"] == "UNITEB/2026/007"
+    # Order: slot files, then signed agreement, then the invoice (slash becomes a dash in the file name)
+    assert attachments(smtp.sent[-1]) == [("Welcome Letter.pdf", b"letter"),
+                                          ("Signed Agreement - Ravi Kumar.pdf", b"%PDF signed"),
+                                          ("Invoice UNITEB-2026-007.pdf", b"%PDF the-invoice")]
+
+    log = crm.client.get("/api/email/welcome-kit/log", headers=sa).json()
+    assert log[0]["invoiceAttached"] is True and log[0]["invoiceNumber"] == "UNITEB/2026/007"
+    pv = crm.client.get("/api/email/welcome-kit/preview/sale-inv", headers=sa).json()
+    assert pv["invoice"] == {"number": "UNITEB/2026/007", "generated": True}
+
+
+def test_welcome_kit_without_a_generated_invoice_attaches_none(crm, sa, smtp, monkeypatch):
+    configure(crm, sa)
+    clear_slots(crm, sa)
+    upload(crm, sa, 1, "Kit.pdf", b"kit")
+    add_sale(crm, "sale-noinv")
+    monkeypatch.setattr(crm.leegality, "fetch_completed_pdf", lambda *a: pytest.fail("no document, so Leegality is not asked"))
+
+    res = crm.client.post("/api/email/welcome-kit/send", json={"saleId": "sale-noinv"}, headers=sa)
+    assert res.status_code == 200, res.text
+    assert res.json()["invoiceAttached"] is False and res.json()["invoiceNumber"] is None
+    assert attachments(smtp.sent[-1]) == [("Kit.pdf", b"kit")]
+    pv = crm.client.get("/api/email/welcome-kit/preview/sale-noinv", headers=sa).json()
+    assert pv["invoice"] == {"number": None, "generated": False}
+
+
 def test_document_not_yet_signed_sends_files_without_agreement(crm, sa, smtp, monkeypatch):
     configure(crm, sa)
     clear_slots(crm, sa)
