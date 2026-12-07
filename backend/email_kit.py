@@ -2,8 +2,9 @@
 
 The Super Admin sets the address the CRM sends from (with the SMTP login for that mailbox) and uploads
 up to 19 Welcome Kit files. "Send Welcome Kit" emails the client from that address with every uploaded
-file attached; empty slots are skipped. When the client has completed the Leegality e-sign, the signed
-agreement is fetched from Leegality and attached as well.
+file attached, in slot order; empty slots are skipped. When the client has completed the Leegality
+e-sign, the signed agreement is fetched from Leegality and attached as well, and if an invoice has been
+generated for the client in the Invoice Block it is attached too.
 
 Everything here stays on the server: the SMTP password is never returned to a browser, the files are
 not part of the synced CRM data, and the recipient is read from the sale, not taken from the request.
@@ -324,6 +325,20 @@ def _signed_by(record: dict) -> str:
     return ((record.get("sentContact") or {}).get("email") or "").strip().lower()
 
 
+def _invoice_for(sale_id: str) -> tuple:
+    """(invoice number, PDF bytes) for the invoice generated for this sale in the Invoice Block, or
+    (number or None, None) when none has been generated. Like the slot files and the signed agreement,
+    the invoice is kept on the server by sale id and is never part of the browser-synced CRM data."""
+    try:
+        from backend.invoice_block import INVOICES, INVOICE_FILES
+    except ImportError:
+        from invoice_block import INVOICES, INVOICE_FILES
+    meta = store.get(INVOICES, sale_id) or {}
+    stored = store.get(INVOICE_FILES, sale_id) if meta else None
+    data = base64.b64decode(stored["data"]) if stored and stored.get("data") else None
+    return meta.get("number"), data
+
+
 def _render(template: str, values: dict) -> str:
     # Plain replacement (not str.format) so stray braces in the admin's text never break sending
     for key, val in values.items():
@@ -453,11 +468,13 @@ def preview(sale_id: str, current_user: dict = Depends(kit_senders)):
     doc_id = record.get("documentId")
     signed = bool(doc_id) and (sale.get("eSignStatus") == "Completed" or record.get("documentStatus") == "COMPLETED")
     last = next((e for e in reversed(store.get_value(LOG, []) or []) if e.get("saleId") == sale_id), None)
+    invoice_number, invoice_pdf = _invoice_for(sale_id)
     return {
         "client": _client(sale),
         "from": _settings().get("senderEmail"),
         "files": [{"slot": int(k), **m} for k, m in sorted(slots.items(), key=lambda kv: int(kv[0]))],
         "agreement": {"documentId": doc_id, "signed": signed, "status": record.get("documentStatus")},
+        "invoice": {"number": invoice_number, "generated": invoice_pdf is not None},
         "lastSent": last,
     }
 
@@ -524,6 +541,14 @@ def _deliver_welcome_kit(sale_id: str, sale: dict, client: dict, settings: dict,
             attachments += [(_safe_filename(name), ctype, content) for name, ctype, content in kyc]
             agreement["kycFiles"] = [_safe_filename(name) for name, _, _ in kyc]
 
+    # The client's invoice, once it has been generated in the Invoice Block (nothing is sent if none exists).
+    invoice_number, invoice_pdf = _invoice_for(sale_id)
+    invoice_attached = invoice_pdf is not None
+    if invoice_attached:
+        number = str(invoice_number or "").replace("/", "-")
+        invoice_name = _safe_filename(f"Invoice {number}.pdf" if number else f"Invoice - {client['name'] or 'Client'}.pdf")
+        attachments.append((invoice_name, "application/pdf", invoice_pdf))
+
     if not attachments:
         raise HTTPException(status_code=400, detail="Nothing to send: no Welcome Kit files are uploaded and the client has not completed the e-sign.")
 
@@ -549,6 +574,8 @@ def _deliver_welcome_kit(sale_id: str, sale: dict, client: dict, settings: dict,
         "agreementDocumentId": doc_id,
         "agreementStatus": agreement["status"],
         "kycFiles": agreement.get("kycFiles", []),
+        "invoiceAttached": invoice_attached,
+        "invoiceNumber": invoice_number,
         "sentAt": _now(),
         "sentBy": current_user.get("name"),
         **sent_copy,
