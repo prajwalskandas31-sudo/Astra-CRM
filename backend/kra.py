@@ -39,12 +39,12 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 try:
     from backend import report_style, store
     from backend.auth import get_current_user, is_admin, ensure_can_download, granted_features
-    from backend.sync import team_ids
+    from backend.sync import team_ids, pan_check as pan_on_file
 except ImportError:
     import report_style
     import store
     from auth import get_current_user, is_admin, ensure_can_download, granted_features
-    from sync import team_ids
+    from sync import team_ids, pan_check as pan_on_file
 
 
 router = APIRouter(prefix="/api/kra", tags=["kra"])
@@ -343,13 +343,32 @@ def _is_old_client(sale: dict) -> bool:
     return "Old Client" in (sale.get("clientType"), (sale.get("fullClientInfo") or {}).get("clientType"))
 
 
-def sync_client_name(pan: str, name: str) -> int:
+def sync_client_name(pan: str, name: str, only_lead: Optional[str] = None) -> int:
     """Write the KRA's Name for this PAN into every record that carries the client's name, so the Client
     Information Page and every step after it (Sale Approvals, e-Sign, Paid block, invoices, reports) use it.
-    A Non-Individual's firm name stays as it is. Returns how many records changed."""
+    A Non-Individual's firm name stays as it is. With only_lead, only that lead and its sales change (the
+    Client Information Page lookup). Returns how many records changed."""
     name = (name or "").strip()
     if not name:
         return 0
+    if only_lead:
+        lead = store.get("leads", only_lead)
+        changed = 0
+        for sale in store.all("sales"):
+            if sale.get("leadId") == only_lead and _pan_of(sale) == pan:
+                info = dict(sale.get("fullClientInfo") or {})
+                if info:
+                    info["clientName"] = name
+                new = {**sale, "contactPerson": name, **({"fullClientInfo": info} if info else {})}
+                if not info.get("firmName") or info.get("clientCategory") != "Non-Individual":
+                    new["clientName"] = name
+                if new != sale:
+                    store.put("sales", sale["id"], new)
+                    changed += 1
+        if lead and lead.get("contactPerson") != name:
+            store.put("leads", lead["id"], {**lead, "contactPerson": name})
+            changed += 1
+        return changed
     changed = 0
 
     def put_if_changed(collection: str, old: dict, new: dict):
@@ -389,7 +408,7 @@ def sync_client_name(pan: str, name: str) -> int:
 
 
 def _save_kra(pan: str, rows: List[Tuple[str, str]], fallback_name: str, user: dict, owner: Optional[str],
-              sale_id: Optional[str] = None, lead_id: Optional[str] = None) -> dict:
+              sale_id: Optional[str] = None, lead_id: Optional[str] = None, only_lead: Optional[str] = None) -> dict:
     """Store the KRA record and its PDF, and sync the KRA's Name to the client's records."""
     kra_name = _find_value(rows, "name").strip()
     client_name = kra_name or fallback_name
@@ -410,7 +429,7 @@ def _save_kra(pan: str, rows: List[Tuple[str, str]], fallback_name: str, user: d
             raise HTTPException(status_code=409, detail=_already_done(done))
         store.put(FILES, record_id, {"id": record_id, "pdf": base64.b64encode(pdf).decode()})
         store.put(RECORDS, record_id, record)
-        record["namesUpdated"] = sync_client_name(pan, kra_name)
+        record["namesUpdated"] = sync_client_name(pan, kra_name, only_lead=only_lead)
     return record
 
 
@@ -447,23 +466,49 @@ def trigger_kra(sale_id: str, current_user: dict = Depends(require_kra)):
                              lead_id=sale.get("leadId")))
 
 
+LOOKUPS_PER_USER_PER_DAY = 30
+_lookups: dict = {}   # (user id, IST day) -> CVL lookups made from the Client Information Page
+
+
+def _count_lookup(user_id: str) -> None:
+    day = datetime.now(IST).strftime("%Y-%m-%d")
+    for key in [k for k in _lookups if k[1] != day]:
+        del _lookups[key]
+    used = _lookups.get((user_id, day), 0)
+    if used >= LOOKUPS_PER_USER_PER_DAY:
+        raise HTTPException(status_code=429, detail="Too many CVL KRA lookups today. Enter the Client Name by hand, "
+                                                    "or ask an Admin to use Trigger KRA in the KRA Block.")
+    _lookups[(user_id, day)] = used + 1
+
+
 @router.post("/pan/{pan}/lookup")
 def lookup_pan(pan: str, leadId: str = "", current_user: dict = Depends(get_current_user)):
     """Client Information Page (New Client): send the PAN to CVL KRA and return the client's Name as the KRA
-    holds it, to fill in the page. Any signed-in user filling in the page may ask. A PAN that already has a KRA
-    is never sent again: its saved Name is returned instead."""
+    holds it, to fill in the page.
+
+    Only for a lead the user can see, and only for a PAN that is not already on another client's record (the
+    page's own duplicate check), so a lookup never reads or renames anyone else's client. A PAN that already
+    has a KRA is never sent again; its saved Name is returned only to someone who can see that client."""
     pan = (pan or "").strip().upper()
     if not PAN_PATTERN.match(pan):
         raise HTTPException(status_code=400, detail="Enter a valid 10-character PAN.")
+    lead = store.get("leads", leadId) if leadId else None
+    owner = store.owner_of("leads", lead) if lead else None
+    if not lead or not _can_see(current_user, owner):
+        raise HTTPException(status_code=404, detail="That lead was not found.")
+    if pan_on_file(pan=pan, leadId=leadId, current_user=current_user).get("exists"):
+        raise HTTPException(status_code=409, detail="This PAN is already on another client's record.")
     done = existing_record(pan)
     if done:
-        return {"pan": pan, "name": done.get("kraClientName") or done.get("clientName") or "",
-                "kycStatus": done.get("kycStatus") or "", "alreadyDone": True}
+        visible = done.get("leadId") == leadId or _can_see(current_user, done.get("ownerId"))
+        return {"pan": pan, "name": (done.get("kraClientName") or done.get("clientName") or "") if visible else "",
+                "kycStatus": (done.get("kycStatus") or "") if visible else "", "alreadyDone": True}
+    _count_lookup(current_user["id"])
     try:
         rows = fetch_from_cvl(pan)
     except KraNotAvailable as err:
         raise HTTPException(status_code=503, detail=str(err))
-    record = _save_kra(pan, rows, "", current_user, current_user["id"], lead_id=leadId or None)
+    record = _save_kra(pan, rows, "", current_user, owner, lead_id=leadId, only_lead=leadId)
     return {"pan": pan, "name": record["kraClientName"], "kycStatus": record["kycStatus"], "alreadyDone": False}
 
 

@@ -139,25 +139,56 @@ def test_firm_name_of_a_non_individual_is_kept(crm, kra, monkeypatch):
     assert sale["clientName"] == "Acme Traders" and sale["fullClientInfo"]["clientName"] == "SINGH SAURAV SANJAY"
 
 
+NEW_PAN = "NEWPN1234K"
+
+
 def test_client_information_page_lookup(crm, kra, monkeypatch):
     h = bearer(crm.token(EXEC))   # the executive filling in the page, without the KRA Block
+    crm.store.put("leads", "LD-x", {"id": "LD-x", "assignedToId": "usr-3", "contactPerson": "typed name"})
     # Not connected yet: a clear 503 and nothing saved
-    res = crm.client.post("/api/kra/pan/HQAPS3584N/lookup", headers=h)
+    res = crm.client.post(f"/api/kra/pan/{NEW_PAN}/lookup?leadId=LD-x", headers=h)
     assert res.status_code == 503 and crm.store.all("kraRecords") == []
-    assert crm.client.post("/api/kra/pan/BAD/lookup", headers=h).status_code == 400
+    assert crm.client.post("/api/kra/pan/BAD/lookup?leadId=LD-x", headers=h).status_code == 400
 
     calls = []
     monkeypatch.setattr(kra, "fetch_from_cvl", lambda pan: calls.append(pan) or ROWS)
-    res = crm.client.post("/api/kra/pan/hqaps3584n/lookup?leadId=LD-x", headers=h)
+    res = crm.client.post(f"/api/kra/pan/{NEW_PAN.lower()}/lookup?leadId=LD-x", headers=h)
     assert res.status_code == 200, res.text
-    assert res.json() == {"pan": "HQAPS3584N", "name": "SINGH SAURAV SANJAY", "kycStatus": "KYC VALIDATED", "alreadyDone": False}
+    assert res.json() == {"pan": NEW_PAN, "name": "SINGH SAURAV SANJAY", "kycStatus": "KYC VALIDATED", "alreadyDone": False}
     record = crm.store.all("kraRecords")[0]
-    assert record["leadId"] == "LD-x" and record["saleId"] is None and record["fileName"] == "SINGH_SAURAV_SANJAY_HQAPS3584N.pdf"
+    assert record["leadId"] == "LD-x" and record["ownerId"] == "usr-3" and record["saleId"] is None
+    assert crm.store.get("leads", "LD-x")["contactPerson"] == "SINGH SAURAV SANJAY"
     # Typing the PAN again never asks CVL a second time
-    again = crm.client.post("/api/kra/pan/HQAPS3584N/lookup", headers=h).json()
-    assert again["alreadyDone"] is True and again["name"] == "SINGH SAURAV SANJAY" and calls == ["HQAPS3584N"]
-    # The KRA Block then shows it as done and refuses a second trigger
-    assert crm.client.post("/api/kra/sales/SL-kra-1/trigger", headers=bearer(crm.token(ADMIN))).status_code == 409
+    again = crm.client.post(f"/api/kra/pan/{NEW_PAN}/lookup?leadId=LD-x", headers=h).json()
+    assert again["alreadyDone"] is True and again["name"] == "SINGH SAURAV SANJAY" and calls == [NEW_PAN]
+    # The client's sale then shows it as done in the KRA Block and refuses a second trigger
+    crm.store.put("sales", "SL-kra-new", {"id": "SL-kra-new", "panNumber": NEW_PAN, "leadId": "LD-x", "submittedByUserId": "usr-3"})
+    assert crm.client.post("/api/kra/sales/SL-kra-new/trigger", headers=bearer(crm.token(ADMIN))).status_code == 409
+
+
+def test_lookup_never_reaches_someone_elses_client(crm, kra, monkeypatch):
+    calls = []
+    monkeypatch.setattr(kra, "fetch_from_cvl", lambda pan: calls.append(pan) or ROWS)
+    h = bearer(crm.token(EXEC))
+    crm.store.put("leads", "LD-mine", {"id": "LD-mine", "assignedToId": "usr-3"})
+    crm.store.put("leads", "LD-other", {"id": "LD-other", "assignedToId": "usr-6"})
+    # No lead, or a lead outside the user's team: refused
+    assert crm.client.post(f"/api/kra/pan/{NEW_PAN}/lookup", headers=h).status_code == 404
+    assert crm.client.post(f"/api/kra/pan/{NEW_PAN}/lookup?leadId=LD-other", headers=h).status_code == 404
+    # A PAN already on another client's record (ABCDE1234F is on usr-6's sale): refused, nothing renamed
+    res = crm.client.post("/api/kra/pan/ABCDE1234F/lookup?leadId=LD-mine", headers=h)
+    assert res.status_code == 409 and crm.store.get("sales", "SL-kra-2")["clientName"] == "Other"
+    assert calls == [] and crm.store.all("kraRecords") == []
+
+
+def test_lookups_per_day_are_limited(crm, kra, monkeypatch):
+    monkeypatch.setattr(kra, "fetch_from_cvl", lambda pan: ROWS)
+    monkeypatch.setattr(kra, "LOOKUPS_PER_USER_PER_DAY", 2)
+    kra._lookups.clear()
+    h = bearer(crm.token(EXEC))
+    crm.store.put("leads", "LD-mine", {"id": "LD-mine", "assignedToId": "usr-3"})
+    codes = [crm.client.post(f"/api/kra/pan/LIMIT{i}234K/lookup?leadId=LD-mine", headers=h).status_code for i in range(3)]
+    assert codes == [200, 200, 429]
 
 
 def test_feature_access_can_switch_admin_off(crm, kra):
