@@ -52,7 +52,8 @@ def test_trigger_saves_pdf_and_lists_it(crm, kra, monkeypatch):
     assert res.status_code == 200, res.text
     record = res.json()
     assert record["pan"] == "HQAPS3584N" and record["kycStatus"] == "KYC VALIDATED" and record["kraName"] == "NDML - KRA"
-    assert record["clientName"] == "Singh Saurav Sanjay" and record["fileName"].startswith("KRA_HQAPS3584N_")
+    # The KRA's Name wins, and the file is saved as the client's Name and PAN
+    assert record["clientName"] == "SINGH SAURAV SANJAY" and record["fileName"] == "SINGH_SAURAV_SANJAY_HQAPS3584N.pdf"
     assert "ownerId" not in record
 
     records = crm.client.get("/api/kra/records", headers=h).json()["records"]
@@ -84,7 +85,150 @@ def test_feature_access_grant_is_scoped_to_own_team(crm, kra, monkeypatch):
     assert crm.client.get(f"/api/kra/records/{other['id']}/pdf", headers=h).status_code == 403
 
 
+def test_kra_is_done_only_once_per_client(crm, kra, monkeypatch):
+    fake_cvl(kra, monkeypatch)
+    h = bearer(crm.token(ADMIN))
+    assert crm.client.post("/api/kra/sales/SL-kra-1/trigger", headers=h).status_code == 200
+    calls = []
+    monkeypatch.setattr(kra, "fetch_from_cvl", lambda pan: calls.append(pan) or ROWS)
+    again = crm.client.post("/api/kra/sales/SL-kra-1/trigger", headers=h)
+    assert again.status_code == 409 and "only once" in again.json()["detail"]
+    # Another sale of the same client (same PAN) is refused too, and CVL is never asked again
+    crm.store.put("sales", "SL-kra-4", {"id": "SL-kra-4", "panNumber": "HQAPS3584N", "submittedByUserId": "usr-3"})
+    assert crm.client.post("/api/kra/sales/SL-kra-4/trigger", headers=h).status_code == 409
+    assert calls == [] and len(crm.store.all("kraRecords")) == 1
+
+
+def test_old_client_sale_is_not_triggered(crm, kra, monkeypatch):
+    fake_cvl(kra, monkeypatch)
+    crm.store.put("sales", "SL-kra-old", {"id": "SL-kra-old", "panNumber": "OLDPC1234A", "clientType": "Old Client",
+                                          "submittedByUserId": "usr-3"})
+    res = crm.client.post("/api/kra/sales/SL-kra-old/trigger", headers=bearer(crm.token(ADMIN)))
+    assert res.status_code == 400 and "New Client" in res.json()["detail"]
+    assert crm.store.all("kraRecords") == []
+
+
+def test_kra_name_is_synced_to_every_record_of_the_client(crm, kra, monkeypatch):
+    fake_cvl(kra, monkeypatch)
+    crm.store.put("sales", "SL-kra-1", {"id": "SL-kra-1", "clientName": "Saurav", "contactPerson": "Saurav",
+                                        "panNumber": "HQAPS3584N", "leadId": "LD-kra-1", "submittedByUserId": "usr-3",
+                                        "fullClientInfo": {"clientName": "Saurav", "panNumber": "HQAPS3584N"}})
+    crm.store.put("leads", "LD-kra-1", {"id": "LD-kra-1", "contactPerson": "Saurav",
+                                        "clientInfo": {"clientName": "Saurav", "panNumber": "HQAPS3584N"}})
+    crm.store.put("paidClients", "paid-kra-1", {"id": "paid-kra-1", "panNumber": "HQAPS3584N", "clientName": "Saurav"})
+    crm.store.put("eSignRecords", "es-kra-1", {"id": "es-kra-1", "panNumber": "HQAPS3584N", "clientName": "Saurav"})
+    assert crm.client.post("/api/kra/sales/SL-kra-1/trigger", headers=bearer(crm.token(ADMIN))).status_code == 200
+    name = "SINGH SAURAV SANJAY"
+    sale, lead = crm.store.get("sales", "SL-kra-1"), crm.store.get("leads", "LD-kra-1")
+    assert sale["clientName"] == sale["contactPerson"] == sale["fullClientInfo"]["clientName"] == name
+    assert lead["contactPerson"] == lead["clientInfo"]["clientName"] == name
+    assert crm.store.get("paidClients", "paid-kra-1")["clientName"] == name
+    assert crm.store.get("eSignRecords", "es-kra-1")["clientName"] == name
+    # Another client's records are left alone
+    assert crm.store.get("sales", "SL-kra-2")["clientName"] == "Other"
+
+
+def test_firm_name_of_a_non_individual_is_kept(crm, kra, monkeypatch):
+    fake_cvl(kra, monkeypatch)
+    crm.store.put("sales", "SL-kra-1", {"id": "SL-kra-1", "clientName": "Acme Traders", "panNumber": "HQAPS3584N",
+                                        "submittedByUserId": "usr-3",
+                                        "fullClientInfo": {"clientName": "Saurav", "firmName": "Acme Traders",
+                                                           "clientCategory": "Non-Individual"}})
+    crm.client.post("/api/kra/sales/SL-kra-1/trigger", headers=bearer(crm.token(ADMIN)))
+    sale = crm.store.get("sales", "SL-kra-1")
+    assert sale["clientName"] == "Acme Traders" and sale["fullClientInfo"]["clientName"] == "SINGH SAURAV SANJAY"
+
+
+def test_client_information_page_lookup(crm, kra, monkeypatch):
+    h = bearer(crm.token(EXEC))   # the executive filling in the page, without the KRA Block
+    # Not connected yet: a clear 503 and nothing saved
+    res = crm.client.post("/api/kra/pan/HQAPS3584N/lookup", headers=h)
+    assert res.status_code == 503 and crm.store.all("kraRecords") == []
+    assert crm.client.post("/api/kra/pan/BAD/lookup", headers=h).status_code == 400
+
+    calls = []
+    monkeypatch.setattr(kra, "fetch_from_cvl", lambda pan: calls.append(pan) or ROWS)
+    res = crm.client.post("/api/kra/pan/hqaps3584n/lookup?leadId=LD-x", headers=h)
+    assert res.status_code == 200, res.text
+    assert res.json() == {"pan": "HQAPS3584N", "name": "SINGH SAURAV SANJAY", "kycStatus": "KYC VALIDATED", "alreadyDone": False}
+    record = crm.store.all("kraRecords")[0]
+    assert record["leadId"] == "LD-x" and record["saleId"] is None and record["fileName"] == "SINGH_SAURAV_SANJAY_HQAPS3584N.pdf"
+    # Typing the PAN again never asks CVL a second time
+    again = crm.client.post("/api/kra/pan/HQAPS3584N/lookup", headers=h).json()
+    assert again["alreadyDone"] is True and again["name"] == "SINGH SAURAV SANJAY" and calls == ["HQAPS3584N"]
+    # The KRA Block then shows it as done and refuses a second trigger
+    assert crm.client.post("/api/kra/sales/SL-kra-1/trigger", headers=bearer(crm.token(ADMIN))).status_code == 409
+
+
 def test_feature_access_can_switch_admin_off(crm, kra):
     crm.store.put("rolePermissions", "Admin", {"id": "Admin", "value": {"kra-block": False}})
     assert crm.client.get("/api/kra/records", headers=bearer(crm.token(ADMIN))).status_code == 403
     assert crm.client.get("/api/kra/records", headers=bearer(crm.token(SA))).status_code == 200
+
+
+# ---------------------------------------------------------------- CVL KRA connector (fake CVL server)
+import base64 as _b64
+import json as _json
+
+# A made-up 24-byte key in CVL's base64url form; the real key lives only in the server's backend/.env
+AES_KEY = _b64.urlsafe_b64encode(b"crm-test-key-not-real-24").decode().rstrip("=")
+
+
+def test_encryption_round_trip_matches_cvl_format(kra):
+    msg = kra.encrypt(AES_KEY, '{"pan":"HQAPS3584N"}')
+    iv, _, body = msg.partition(":")
+    assert len(kra._b64url_decode(iv)) == 16 and "=" not in msg and body
+    assert kra.decrypt(AES_KEY, f'"{msg}"') == '{"pan":"HQAPS3584N"}'
+
+
+@pytest.fixture
+def cvl_env(kra, monkeypatch):
+    for key, value in {"CVL_KRA_API_URL": "https://cvl.test/V3/api", "CVL_KRA_USERNAME": "U", "CVL_KRA_POS_CODE": "POS",
+                       "CVL_KRA_PASSWORD": "P", "CVL_KRA_AES_KEY": AES_KEY, "CVL_KRA_API_KEY": "K"}.items():
+        monkeypatch.setenv(key, value)
+    kra._token_cache.update(token="", expires=kra.datetime.min.replace(tzinfo=kra.timezone.utc))
+    return kra
+
+
+def fake_cvl_server(kra, monkeypatch, answers):
+    """answers: method -> plain JSON dict CVL would send back (encrypted on the way out)."""
+    import httpx
+    calls = []
+
+    def post(url, content, timeout, headers):
+        method = url.rsplit("/", 1)[1]
+        calls.append((method, _json.loads(kra.decrypt(AES_KEY, _json.loads(content))), headers))
+        return httpx.Response(200, text=_json.dumps(kra.encrypt(AES_KEY, _json.dumps(answers[method]))))
+
+    monkeypatch.setattr(httpx, "post", post)
+    return calls
+
+
+def test_fetch_from_cvl_gets_a_token_then_the_pan_status(cvl_env, monkeypatch):
+    kra = cvl_env
+    inq = {"APP_PAN_NO": "HQAPS3584N", "APP_NAME": "SINGH SAURAV SANJAY", "APP_STATUS": "107", "APP_ENTRYDT": "28-01-2019 10:31:01",
+           "APP_STATUSDT": "31-01-2019 18:42:57", "APP_MODDT": "30-08-2026 21:00:52", "APP_UPDT_STATUS": "107",
+           "APP_KYC_MODE": "5", "APP_IPV_FLAG": "Y", "APP_PER_ADD_PROOF": "31", "APP_COR_ADD_PROOF": "31"}
+    calls = fake_cvl_server(kra, monkeypatch, {
+        "GetToken": {"success": "1", "token": "TKN", "validity": "20991231000000", "error_code": "", "error_message": ""},
+        "GetPanStatus": {"resdtls": _json.dumps({"APP_PAN_INQ": inq}), "error_code": "", "error_message": ""},
+    })
+    rows = dict(kra.fetch_from_cvl("HQAPS3584N"))
+    assert rows["Name"] == "SINGH SAURAV SANJAY" and rows["KRA Name"] == "NDML KRA" and rows["KYC Status"] == "KRA Validated"
+    assert rows["KYC Mode"] == "DigiLocker" and rows["IPV Flag"] == "Yes" and rows["PERM ADD Proof"] == "Aadhaar"
+    assert rows["Modification Status"] == "Modification Validated"
+    token_call, pan_call = calls
+    assert token_call[0] == "GetToken" and token_call[1] == {"username": "U", "poscode": "POS", "password": "P"}
+    assert token_call[2]["api_key"] == "K" and token_call[2]["User-Agent"] == "CustomUsrAgnt"
+    assert pan_call[0] == "GetPanStatus" and pan_call[1] == {"pan": "HQAPS3584N", "poscode": "POS"} and pan_call[2]["Token"] == "TKN"
+    # The token is reused until it expires
+    kra.fetch_from_cvl("HQAPS3584N")
+    assert [c[0] for c in calls] == ["GetToken", "GetPanStatus", "GetPanStatus"]
+
+
+def test_cvl_errors_are_explained_and_nothing_is_saved(crm, cvl_env, monkeypatch):
+    fake_cvl_server(cvl_env, monkeypatch, {
+        "GetToken": {"success": "0", "token": "", "validity": "", "error_code": "WEBERR-029", "error_message": "Invalid IP address"}})
+    res = crm.client.post("/api/kra/sales/SL-kra-1/trigger", headers=bearer(crm.token(ADMIN)))
+    assert res.status_code == 503 and "not whitelisted" in res.json()["detail"]
+    assert crm.store.all("kraRecords") == []

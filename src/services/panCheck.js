@@ -109,3 +109,23 @@ export const fetchPanDetails = async (rawPan, leadId, { leads = [], sales = [], 
   }
   return authGet(`/sync/pan-details?${new URLSearchParams({ pan, leadId: leadId || '' })}`, 'Could not look up the PAN');
 };
+
+/**
+ * New Client: send the PAN to CVL KRA (once per client) and get the client's Name as the KRA holds it.
+ * Resolves to { name, kycStatus, alreadyDone } or { unavailable: message } when KRA cannot be asked
+ * (not connected yet, or the backend is off); throws on any other error.
+ */
+export const lookupKraName = async (rawPan, leadId) => {
+  const pan = normalizePan(rawPan);
+  if (!PAN_PATTERN.test(pan)) return { unavailable: '' };
+  if (!isBackendEnabled()) return { unavailable: '' };
+  const token = localStorage.getItem('crm_token') || '';
+  const params = new URLSearchParams({ leadId: leadId || '' });
+  const res = await fetch(`${API_BASE_URL}/kra/pan/${encodeURIComponent(pan)}/lookup?${params}`, {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${token}` }
+  });
+  if (res.status === 503) return { unavailable: await readErrorDetail(res, 'CVL KRA is not connected yet.') };
+  if (!res.ok) throw new Error(await readErrorDetail(res, 'CVL KRA lookup failed.'));
+  return res.json();
+};

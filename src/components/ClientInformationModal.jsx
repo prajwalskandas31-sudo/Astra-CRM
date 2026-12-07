@@ -9,7 +9,7 @@ import { postClientInfoToTelegram } from '../services/clientInfoTelegramService'
 import { clientInfoLock } from '../lib/clientInfoLock';
 import { PaymentModesSection, emptyPaymentModes, validatePaymentModes, paymentModesPayload, paymentModesFromSaved, grossFromPaymentModes } from './PaymentModesSection';
 import { EmployeeSharingSection, emptySharing, validateSharing, sharingPayload, SHARING_PERCENT, SHARING_FIXED } from './EmployeeSharingSection';
-import { checkPanExists, normalizePan, PAN_PATTERN, panDuplicateMessage, PAN_BLOCKED_MESSAGE, checkTxnExists, normalizeTxn, TXN_DUPLICATE_MESSAGE, fetchPanDetails } from '../services/panCheck';
+import { checkPanExists, normalizePan, PAN_PATTERN, panDuplicateMessage, PAN_BLOCKED_MESSAGE, checkTxnExists, normalizeTxn, TXN_DUPLICATE_MESSAGE, fetchPanDetails, lookupKraName } from '../services/panCheck';
 import { 
   X, 
   Lock, 
@@ -159,6 +159,8 @@ export const ClientInformationModal = ({
   useEffect(() => { setSending(false); }, [lead?.id, isOpen]);
   const [panChecking, setPanChecking] = useState(false);
   const panCheckSeq = useRef(0);
+  const [kraNote, setKraNote] = useState('');
+  const kraPan = useRef('');   // the PAN last sent to CVL KRA from this page
   // Transaction / UTR numbers already on another client's record (index -> message)
   const [txnErrors, setTxnErrors] = useState({});
   const txnCheckSeq = useRef(0);
@@ -245,6 +247,9 @@ export const ClientInformationModal = ({
       setPanError('');
       setTxnErrors({});
       setPanLookup('');
+      setKraNote('');
+      // A reopened page asks again: a PAN whose KRA is done gets its saved Name back without calling CVL
+      kraPan.current = '';
       autofilledPan.current = normalizePan(existing.panNumber || '');
       setIsLimitOverridden(false);
     }
@@ -286,6 +291,36 @@ export const ClientInformationModal = ({
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [formData.panNumber, formData.clientType, isOpen, lead?.id]);
+
+  // New Client: once the PAN passes the duplicate check, it goes to CVL KRA (once per client) and the client's
+  // Name as held by the KRA fills in Client Name, so every later step (review, e-Sign, Paid, invoices) uses it.
+  useEffect(() => {
+    if (!isOpen || formData.clientType === OLD_CLIENT) { setKraNote(''); return undefined; }
+    const pan = normalizePan(formData.panNumber);
+    if (!PAN_PATTERN.test(pan) || panChecking || panError) { if (!PAN_PATTERN.test(pan)) setKraNote(''); return undefined; }
+    if (kraPan.current === pan) return undefined;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      kraPan.current = pan;
+      setKraNote('Checking this PAN with CVL KRA…');
+      try {
+        const res = await lookupKraName(pan, lead?.id);
+        if (cancelled) return;
+        if (res.unavailable !== undefined) {
+          setKraNote(res.unavailable ? 'CVL KRA is not connected yet: enter the Client Name exactly as on the PAN card.' : '');
+        } else if (res.name) {
+          setFormData(prev => ({ ...prev, clientName: res.name }));
+          setKraNote(`Client Name filled in from the CVL KRA record${res.kycStatus ? ` (${res.kycStatus})` : ''}.`);
+        } else {
+          setKraNote('CVL KRA returned no name for this PAN: enter the Client Name exactly as on the PAN card.');
+        }
+      } catch (err) {
+        if (!cancelled) { kraPan.current = ''; setKraNote(`CVL KRA check failed: ${err.message}`); }
+      }
+    }, 400);
+    return () => { cancelled = true; clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formData.panNumber, formData.clientType, isOpen, panChecking, panError, lead?.id]);
 
   // Old Client: a PAN already in the CRM fills in Client Identity & Category and Contact Information
   useEffect(() => {
@@ -1011,6 +1046,11 @@ export const ClientInformationModal = ({
                   {panBlocked && (
                     <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '2px', display: 'block' }}>
                       {panError} Every other field on this page is locked.
+                    </span>
+                  )}
+                  {formData.clientType !== OLD_CLIENT && kraNote && (
+                    <span data-testid="kra-note" style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '3px', display: 'block' }}>
+                      {kraNote}
                     </span>
                   )}
                   {formData.clientType === OLD_CLIENT && panLookup && (
