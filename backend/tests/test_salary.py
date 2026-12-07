@@ -296,3 +296,49 @@ def test_sharing_by_fixed_value_and_percentage_credits_every_user_in_all_sub_blo
     assert lines["SH1"]["basis"] == "40% of Net Sales" and lines["SH1"]["saleNetSales"] == 100000
     assert lines["SH2"]["basis"] == "Fixed ₹5,000.00" and lines["SH2"]["grossSales"] == 59000
     assert {t["basis"] for t in comm["transactions"]} == {"Remaining after sharing"}
+
+
+# ------------------------------------------- Old Client: Telegram approval is the sole criterion
+
+def _oc_sale(sid, owner, gross, net, day="2026-12-04", status="Old Client - Awaiting Approval"):
+    return {"id": sid, "clientName": sid, "submittedByUserId": owner, "clientType": "Old Client",
+            "grossSales": str(gross), "netSales": str(net), "status": status,
+            "employeeSharing": {"present": False},
+            "fullClientInfo": {"paymentDate": day, "clientType": "Old Client",
+                               "grossSales": str(gross), "netSales": str(net)}}
+
+
+def test_old_client_counts_once_review_is_approved_even_if_sale_status_lags(crm):
+    s = crm.store
+    s.delete_many("sales", [d["id"] for d in s.all("sales")])
+    s.delete_many("oldClientReviews", [d["id"] for d in s.all("oldClientReviews")])
+    s.put("users", "oc-c", user("oc-c", "OC Comm", "Commission", commissionPercent=10))
+    # The sale's own status never moved past "awaiting" (the best-effort update was skipped), but the
+    # Telegram review was approved — it must still count.
+    s.put("sales", "SL-OC-A", _oc_sale("SL-OC-A", "oc-c", 50000, 42372.88))
+    s.put("oldClientReviews", "r-A", {"id": "r-A", "saleId": "SL-OC-A", "status": "approved"})
+    rows = by_id(get(crm, "Commission", month="2026-12"))
+    assert rows["oc-c"]["netSales"] == 42372.88
+    assert rows["oc-c"]["totalSalary"] == 4237.29
+    assert {t["saleId"] for t in rows["oc-c"]["transactions"]} == {"SL-OC-A"}
+
+
+def test_old_client_with_only_a_pending_review_is_not_counted(crm):
+    s = crm.store
+    s.delete_many("sales", [d["id"] for d in s.all("sales")])
+    s.delete_many("oldClientReviews", [d["id"] for d in s.all("oldClientReviews")])
+    s.put("users", "oc-p", user("oc-p", "OC Pend", "Commission", commissionPercent=10))
+    s.put("sales", "SL-OC-P", _oc_sale("SL-OC-P", "oc-p", 50000, 42372.88))
+    s.put("oldClientReviews", "r-P", {"id": "r-P", "saleId": "SL-OC-P", "status": "pending"})
+    rows = by_id(get(crm, "Commission", month="2026-12"))
+    assert rows["oc-p"]["netSales"] == 0 and not rows["oc-p"]["transactions"]
+
+
+def test_old_client_approved_by_status_still_counts_without_a_review_record(crm):
+    s = crm.store
+    s.delete_many("sales", [d["id"] for d in s.all("sales")])
+    s.delete_many("oldClientReviews", [d["id"] for d in s.all("oldClientReviews")])
+    s.put("users", "oc-s", user("oc-s", "OC Stat", "Commission", commissionPercent=10))
+    s.put("sales", "SL-OC-S", _oc_sale("SL-OC-S", "oc-s", 50000, 42372.88, status="Old Client - Approved"))
+    rows = by_id(get(crm, "Commission", month="2026-12"))
+    assert rows["oc-s"]["netSales"] == 42372.88

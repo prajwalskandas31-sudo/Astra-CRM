@@ -52,6 +52,21 @@ PAY_TYPES = (COMMISSION, SALARY, SALARY_PLUS)
 # Sale statuses that mean the client is closed (in the Paid block)
 CLOSED_STATUSES = {"E-Signed & Converted", "Old Client - Approved"}
 
+# old_client_review.REVIEWS: the server-only collection of Old Client Telegram reviews. An "approved"
+# record means the sale was approved in Telegram. That approval is what closes an Old Client sale, so we
+# key off it directly: the sale's own status is moved to "Old Client - Approved" only best-effort by
+# old_client_review._update_crm (it is skipped if the sale hasn't synced yet or its status has drifted),
+# so a sale can be genuinely approved while its status still reads "awaiting". Counting the approved
+# review here makes Telegram approval the sole criterion, as intended.
+OLD_CLIENT_REVIEWS = "oldClientReviews"
+OLD_CLIENT_REVIEW_APPROVED = "approved"
+
+
+def approved_old_client_sale_ids() -> set:
+    """Sale ids whose Old Client Telegram review has been approved."""
+    return {r.get("saleId") for r in store.all(OLD_CLIENT_REVIEWS)
+            if r.get("status") == OLD_CLIENT_REVIEW_APPROVED and r.get("saleId")}
+
 ELIGIBLE, NOT_ELIGIBLE = "Eligible for Salary", "Not Eligible for Salary"
 TARGET_REACHED, TARGET_NOT_REACHED = "Target Reached", "Target Not Reached"
 MISSING = "Pay details missing"
@@ -130,8 +145,11 @@ def non_ekyc_sale(sale: dict, paid_sale_ids: set) -> bool:
 
 
 def closed_sales(paid_sale_ids: set) -> list:
+    # A sale is closed if it is E-Signed & Converted, already in the Paid block, OR its Old Client
+    # Telegram review was approved (even when the sale's own status hasn't caught up — see above).
+    closed_ids = set(paid_sale_ids) | approved_old_client_sale_ids()
     return [s for s in store.all("sales")
-            if s.get("status") in CLOSED_STATUSES or s.get("id") in paid_sale_ids]
+            if s.get("status") in CLOSED_STATUSES or s.get("id") in closed_ids]
 
 
 DEFAULT_C_DIVISOR = 1.18   # Net Sales = Gross Sales ÷ C (Settings → cDivisorFactor), as on the Client Information Page
