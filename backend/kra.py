@@ -1,18 +1,27 @@
 """KRA Block: fetch a client's KYC record from CVL KRA and keep the printout on the server.
 
-One client at a time: the block lists the clients from the Client Information page (their sales, with
-the PAN entered there) and "Trigger KRA" asks CVL KRA for that PAN. The answer becomes a PDF (the same
-details the CVL portal shows under KYC Inquiry > Print), saved in the CRM database (so it is part of the
-nightly backups) and downloadable from the block.
+KRA is done ONCE per client (per PAN), when they are onboarded as a New Client:
+  1. On the Client Information Page (New Client), a complete PAN is sent to CVL KRA (lookup_pan). The
+     client's Name from the KRA record fills the page's Client Name, so every later step uses it.
+  2. The KRA details become a PDF (the same details the CVL portal shows under KYC Inquiry > Print), saved in
+     the CRM database (part of the nightly backups) and downloadable from the KRA Block as "<Name>_<PAN>.pdf".
+  3. The KRA Block shows "KRA Not Triggered" for a client without one; "Trigger KRA" there covers a client
+     whose lookup did not run at submission. Once a PAN has a KRA record and file, it is never triggered again,
+     and an Old Client never is (their KRA was done when they were onboarded).
+When a KRA comes back with a Name, that Name is written to the client's records (sales, leads, Paid block,
+e-Sign records) so every downstream step shows the name as held by the KRA.
 
-Who may use it follows the Feature Access block ('kra-block'); a user only sees and triggers KRA for the
-clients they can see anyway (their own team's sales, every sale for Admins).
+Who may use the block follows the Feature Access block ('kra-block'); a user only sees and triggers KRA for
+the clients they can see anyway (their own team's sales, every sale for Admins).
 
-The CVL connection itself (fetch_from_cvl) is written once the CVL KRA API document is available; until
-then Trigger KRA answers 503 with a clear message. Credentials only ever come from backend/.env.
+CVL connection (CVL "KYC Status API" v2.6): GetToken (api_key header, encrypted username/poscode/password)
+gives a session token; GetPanStatus (Token header, encrypted pan/poscode) gives the KYC details. Every body is
+AES/CBC/PKCS5 encrypted with the key CVL shares. CVL only answers the IP address it has whitelisted. Without
+the credentials in backend/.env, or when CVL refuses, KRA answers 503 with a clear message and saves nothing.
 """
 import base64
 import io
+import json
 import os
 import re
 import urllib.parse
@@ -48,9 +57,12 @@ FILES = "kraFiles"       # the PDF of each record, base64, same id
 IST = timezone(timedelta(hours=5, minutes=30))
 PAN_PATTERN = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
 
-# backend/.env keys for the CVL KRA API
+# backend/.env keys for the CVL KRA API. CVL_KRA_API_URL is the API base, without the method name:
+#   UAT  https://krapancheck.cvlindia.com/V3/api      LIVE  https://api.kracvl.com/int/api
 ENV_KEYS = ("CVL_KRA_API_URL", "CVL_KRA_USERNAME", "CVL_KRA_POS_CODE", "CVL_KRA_PASSWORD",
             "CVL_KRA_AES_KEY", "CVL_KRA_API_KEY")
+USER_AGENT = "CustomUsrAgnt"   # the value CVL's document gives for the user-agent header
+TIMEOUT = 30
 
 
 class KraNotAvailable(Exception):
@@ -65,25 +77,167 @@ def cvl_settings() -> dict:
 
 
 def connector_ready() -> bool:
-    """True once the CVL API calls are written and every credential is in backend/.env."""
-    return CONNECTOR_IMPLEMENTED and all(cvl_settings().values())
+    """True once every CVL credential is in backend/.env."""
+    return all(cvl_settings().values())
 
 
-# Flipped to True when fetch_from_cvl is written against the CVL KRA API document
-CONNECTOR_IMPLEMENTED = False
+# --- Encryption (CVL "KYC Status API" v2.6, section 3): AES/CBC/PKCS5 with a random IV per message. The AES key
+# CVL gives is base64url text; the message is "<base64url IV>:<base64url ciphertext>", sent as a JSON string.
+def _b64url_decode(text: str) -> bytes:
+    text = text.strip()
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def encrypt(aes_key: str, plaintext: str) -> str:
+    from cryptography.hazmat.primitives import padding
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    iv = os.urandom(16)
+    padder = padding.PKCS7(128).padder()
+    data = padder.update(plaintext.encode("utf-8")) + padder.finalize()
+    enc = Cipher(algorithms.AES(_b64url_decode(aes_key)), modes.CBC(iv)).encryptor()
+    return f"{_b64url_encode(iv)}:{_b64url_encode(enc.update(data) + enc.finalize())}"
+
+
+def decrypt(aes_key: str, message: str) -> str:
+    from cryptography.hazmat.primitives import padding
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    iv, _, body = message.strip().strip('"').partition(":")
+    dec = Cipher(algorithms.AES(_b64url_decode(aes_key)), modes.CBC(_b64url_decode(iv))).decryptor()
+    raw = dec.update(_b64url_decode(body)) + dec.finalize()
+    unpadder = padding.PKCS7(128).unpadder()
+    return (unpadder.update(raw) + unpadder.finalize()).decode("utf-8", errors="ignore")
+
+
+# CVL's error codes worth explaining in the CRM's words (section 5 of the document)
+CVL_ERRORS = {
+    "WEBERR-001": "CVL refused the login (User ID / POS code / password, access not set, or password expired).",
+    "WEBERR-015": "CVL's access limit is exceeded for today.",
+    "WEBERR-020": "CVL refused the session token.",
+    "WEBERR-026": "CVL refused the API key.",
+    "WEBERR-027": "CVL says the PAN format is invalid.",
+    "WEBERR-029": "CVL refused the request because the CRM server's IP address is not whitelisted with CVL KRA.",
+}
+
+_token_cache = {"token": "", "expires": datetime.min.replace(tzinfo=timezone.utc)}
+
+
+def _call(method: str, payload: dict, headers: dict) -> dict:
+    """POST one encrypted request to CVL and return the decrypted JSON answer."""
+    import httpx
+    s = cvl_settings()
+    url = f"{s['CVL_KRA_API_URL'].rstrip('/')}/{method}"
+    body = json.dumps(encrypt(s["CVL_KRA_AES_KEY"], json.dumps(payload)))
+    try:
+        res = httpx.post(url, content=body, timeout=TIMEOUT,
+                         headers={"Content-Type": "application/json", "User-Agent": USER_AGENT, **headers})
+    except httpx.HTTPError as err:
+        raise KraNotAvailable(f"CVL KRA could not be reached ({type(err).__name__}). Please try again.") from None
+    try:
+        answer = json.loads(decrypt(s["CVL_KRA_AES_KEY"], res.text))
+    except Exception:   # noqa: BLE001 - not an encrypted answer (e.g. an HTML error page)
+        raise KraNotAvailable(f"CVL KRA answered {method} with HTTP {res.status_code} and no readable data.") from None
+    code = str(answer.get("error_code") or "").strip()
+    if code:
+        detail = CVL_ERRORS.get(code) or answer.get("error_message") or "Unknown error."
+        raise KraNotAvailable(f"CVL KRA ({code}): {detail}")
+    return answer
+
+
+def _token() -> str:
+    """The session token from GetToken, kept until shortly before CVL says it expires (1 day by default)."""
+    now = datetime.now(timezone.utc)
+    if _token_cache["token"] and now < _token_cache["expires"]:
+        return _token_cache["token"]
+    s = cvl_settings()
+    answer = _call("GetToken", {"username": s["CVL_KRA_USERNAME"], "poscode": s["CVL_KRA_POS_CODE"],
+                                "password": s["CVL_KRA_PASSWORD"]}, {"api_key": s["CVL_KRA_API_KEY"]})
+    if str(answer.get("success")) != "1" or not answer.get("token"):
+        raise KraNotAvailable("CVL KRA did not issue a session token: " + str(answer.get("error_message") or "no reason given"))
+    try:
+        expires = datetime.strptime(str(answer.get("validity")), "%Y%m%d%H%M%S").replace(tzinfo=IST)
+    except ValueError:
+        expires = now + timedelta(hours=23)
+    _token_cache.update(token=answer["token"], expires=expires - timedelta(minutes=10))
+    return answer["token"]
+
+
+# APP_STATUS: the first digit is the KRA that holds the KYC, the last two the status (section 2.2.5)
+KRA_BY_DIGIT = {"0": "CVL KRA", "1": "NDML KRA", "3": "CAMS KRA", "4": "KARVY KRA", "6": "KFIN KRA"}
+KYC_STATUS = {"00": "Not Checked", "01": "Submitted", "02": "KRA Verified", "03": "Hold", "04": "Rejected",
+              "05": "Not Available", "06": "Deactivated", "07": "KRA Validated", "11": "Existing KYC Submitted",
+              "12": "Existing KYC Verified", "13": "Existing KYC Hold", "14": "Existing KYC Rejected",
+              "22": "KYC Registered with CVLMF", "88": "Not Checked with Multiple KRA", "99": "Invalid PAN Format"}
+UPDATE_STATUS = {"00": "Not Checked", "01": "Modification Under Process", "02": "Modification Registered",
+                 "03": "Modification Hold", "04": "Modification Rejected", "05": "", "06": "Deactivated",
+                 "07": "Modification Validated", "88": "Not Checked with Multiple KRA"}
+KYC_MODE = {"0": "Normal KYC", "1": "e-KYC with OTP", "2": "e-KYC with Biometric", "3": "Online Data Entry and IPV",
+            "4": "Offline KYC - Aadhaar", "5": "DigiLocker", "6": "Saral"}
+IPV_FLAG = {"Y": "Yes", "N": "No", "E": "Exempted"}
+UBO_FLAG = {"Y": "Yes", "N": "No"}
+ADDRESS_PROOF = {"01": "Passport", "02": "Driving License", "03": "Bank Passbook", "04": "Bank Account Statement",
+                 "05": "Demat Account Statement", "06": "Voter Identity Card", "07": "Ration Card",
+                 "08": "Registered Lease / Sale Agreement", "09": "Land Line Telephone Bill", "10": "Electricity Bill",
+                 "11": "Gas Bill", "12": "Shops and Establishments Registration", "13": "Flat Maintenance Bill",
+                 "14": "Insurance Copy", "31": "Aadhaar", "32": "Any Other Proof of Address"}
+
+
+def _status(code: str, names: dict) -> Tuple[str, str]:
+    """(KRA, description) for a 3-digit APP_STATUS / APP_UPDT_STATUS code; blank means Not Available."""
+    code = (code or "").strip()
+    if code in ("888", "999"):
+        return "", names.get(code[1:], code)
+    if len(code) != 3:
+        return "", names.get("05") or ("Not Available" if names is KYC_STATUS else "")
+    return KRA_BY_DIGIT.get(code[0], ""), names.get(code[1:], code)
+
+
+def pan_status_rows(inq: dict) -> List[Tuple[str, str]]:
+    """GetPanStatus's APP_PAN_INQ as the rows the CVL portal shows on its KYC Inquiry page."""
+    kra, status = _status(inq.get("APP_STATUS"), KYC_STATUS)
+    _, mod_status = _status(inq.get("APP_UPDT_STATUS"), UPDATE_STATUS)
+    delta = str(inq.get("APP_STATUS_DELTA") or "").strip()
+    return [
+        ("Name", str(inq.get("APP_NAME") or "").strip()),
+        ("PAN", str(inq.get("APP_PAN_NO") or "").strip()),
+        ("KRA Name", kra),
+        ("KYC Date", str(inq.get("APP_ENTRYDT") or "")),
+        ("KYC Status", status),
+        ("KYC Status Date", str(inq.get("APP_STATUSDT") or "")),
+        ("KYC Remarks", str(inq.get("APP_HOLD_DEACTIVE_RMKS") or "")),
+        ("KYC Mode", KYC_MODE.get(str(inq.get("APP_KYC_MODE") or "0").strip() or "0", str(inq.get("APP_KYC_MODE") or ""))),
+        ("Missing Details", "" if delta in ("", "00") else delta),
+        ("Modification Status", mod_status),
+        ("Modification Status Date", str(inq.get("APP_MODDT") or "")),
+        ("Modification Remarks", str(inq.get("APP_UPDT_RMKS") or "")),
+        ("IPV Flag", IPV_FLAG.get(str(inq.get("APP_IPV_FLAG") or "").strip(), str(inq.get("APP_IPV_FLAG") or ""))),
+        ("UBO Details", UBO_FLAG.get(str(inq.get("APP_UBO_FLAG") or "").strip(), "")),
+        ("PERM ADD Proof", ADDRESS_PROOF.get(str(inq.get("APP_PER_ADD_PROOF") or "").strip(), str(inq.get("APP_PER_ADD_PROOF") or ""))),
+        ("CORR ADD Proof", ADDRESS_PROOF.get(str(inq.get("APP_COR_ADD_PROOF") or "").strip(), str(inq.get("APP_COR_ADD_PROOF") or ""))),
+    ]
 
 
 def fetch_from_cvl(pan: str) -> List[Tuple[str, str]]:
-    """The KYC details CVL KRA holds for this PAN, as (label, value) rows in the portal's order:
-    Name, PAN, KRA Name, KYC Date, KYC Status, KYC Status Date, KYC Mode, IPV Flag, address proofs, ...
-
-    Pending the CVL KRA API document (GetPassword, then GetPANStatus / SolicitPANDetailsFetchALLKRA with the
-    AES and API keys); the server's IP must also be whitelisted by CVL.
-    """
+    """The KYC details CVL KRA holds for this PAN (GetPanStatus: the client's KYC across all KRAs), as
+    (label, value) rows in the order the CVL portal's KYC Inquiry page shows them."""
     if not connector_ready():
-        raise KraNotAvailable("The CVL KRA connection is not set up yet: it is waiting for the CVL KRA API "
-                              "document and the credentials on the server. Nothing was sent to CVL.")
-    raise KraNotAvailable("The CVL KRA connection is not available.")
+        raise KraNotAvailable("The CVL KRA connection is not set up yet: the CVL credentials are not on the "
+                              "server. Nothing was sent to CVL.")
+    s = cvl_settings()
+    answer = _call("GetPanStatus", {"pan": pan, "poscode": s["CVL_KRA_POS_CODE"]}, {"Token": _token()})
+    details = answer.get("resdtls")
+    if isinstance(details, str):
+        try:
+            details = json.loads(details)
+        except ValueError:
+            raise KraNotAvailable("CVL KRA's answer could not be read.") from None
+    inq = (details or {}).get("APP_PAN_INQ") or {}
+    if not inq:
+        raise KraNotAvailable("CVL KRA returned no KYC details for this PAN.")
+    return pan_status_rows(inq)
 
 
 # ==========================================
@@ -145,9 +299,10 @@ def render_pdf(client_name: str, pan: str, rows: List[Tuple[str, str]], fetched_
     return buf.getvalue()
 
 
-def file_name(client_name: str, pan: str, fetched_at: datetime) -> str:
+def file_name(client_name: str, pan: str) -> str:
+    """The download is saved as the client's Name and PAN, e.g. SINGH_SAURAV_SANJAY_HQAPS3584N.pdf."""
     safe = re.sub(r"[^A-Za-z0-9]+", "_", client_name or "Client").strip("_") or "Client"
-    return f"KRA_{pan}_{safe}_{fetched_at.astimezone(IST):%Y-%m-%d_%H%M}.pdf"
+    return f"{safe}_{pan}.pdf"
 
 
 def _find_value(rows: List[Tuple[str, str]], wanted: str) -> str:
@@ -164,6 +319,101 @@ def _public(record: dict) -> dict:
     return {k: v for k, v in record.items() if k != "ownerId"}
 
 
+def _pan_of(doc: dict) -> str:
+    info = doc.get("fullClientInfo") or doc.get("clientInfo") or {}
+    return str(doc.get("panNumber") or info.get("panNumber") or "").strip().upper()
+
+
+def existing_record(pan: str) -> Optional[dict]:
+    """The KRA already done for this PAN (a record with its file), if any: KRA is done once per client."""
+    for record in sorted(store.all(RECORDS), key=lambda r: r.get("fetchedAt") or ""):
+        if record.get("pan") == pan and store.get(FILES, record["id"]):
+            return record
+    return None
+
+
+def _already_done(record: dict) -> str:
+    when = (record.get("fetchedAt") or "")[:10]
+    return (f"KRA is already done for this client (PAN {record.get('pan')}, on {when} by "
+            f"{record.get('fetchedByName') or 'a user'}). KRA is done only once, when the client is onboarded "
+            f"as a New Client; download the saved KRA file from the KRA Block.")
+
+
+def _is_old_client(sale: dict) -> bool:
+    return "Old Client" in (sale.get("clientType"), (sale.get("fullClientInfo") or {}).get("clientType"))
+
+
+def sync_client_name(pan: str, name: str) -> int:
+    """Write the KRA's Name for this PAN into every record that carries the client's name, so the Client
+    Information Page and every step after it (Sale Approvals, e-Sign, Paid block, invoices, reports) use it.
+    A Non-Individual's firm name stays as it is. Returns how many records changed."""
+    name = (name or "").strip()
+    if not name:
+        return 0
+    changed = 0
+
+    def put_if_changed(collection: str, old: dict, new: dict):
+        nonlocal changed
+        if new != old:
+            store.put(collection, new["id"], new)
+            changed += 1
+
+    lead_ids = set()
+    for sale in store.all("sales"):
+        if _pan_of(sale) != pan:
+            continue
+        info = dict(sale.get("fullClientInfo") or {})
+        new = {**sale, "contactPerson": name}
+        if info:
+            info["clientName"] = name
+            new["fullClientInfo"] = info
+        if not info.get("firmName") or info.get("clientCategory") != "Non-Individual":
+            new["clientName"] = name
+        if sale.get("leadId"):
+            lead_ids.add(sale["leadId"])
+        put_if_changed("sales", sale, new)
+    for lead in store.all("leads"):
+        if lead.get("id") not in lead_ids and _pan_of(lead) != pan:
+            continue
+        info = dict(lead.get("clientInfo") or {})
+        new = {**lead, "contactPerson": name}
+        if info:
+            info["clientName"] = name
+            new["clientInfo"] = info
+        put_if_changed("leads", lead, new)
+    for collection in ("paidClients", "eSignRecords"):
+        for doc in store.all(collection):
+            if str(doc.get("panNumber") or "").strip().upper() == pan and doc.get("clientName") != name:
+                put_if_changed(collection, doc, {**doc, "clientName": name})
+    return changed
+
+
+def _save_kra(pan: str, rows: List[Tuple[str, str]], fallback_name: str, user: dict, owner: Optional[str],
+              sale_id: Optional[str] = None, lead_id: Optional[str] = None) -> dict:
+    """Store the KRA record and its PDF, and sync the KRA's Name to the client's records."""
+    kra_name = _find_value(rows, "name").strip()
+    client_name = kra_name or fallback_name
+    now = datetime.now(timezone.utc)
+    fetched_by = user.get("name") or user.get("email") or user["id"]
+    pdf = render_pdf(client_name, pan, rows, now, fetched_by)
+    record_id = f"kra-{uuid.uuid4().hex[:12]}"
+    record = {
+        "id": record_id, "saleId": sale_id, "leadId": lead_id, "pan": pan,
+        "clientName": client_name, "kraClientName": kra_name,
+        "kycStatus": _find_value(rows, "kyc status"), "kraName": _find_value(rows, "kra name"),
+        "fetchedAt": now.isoformat(), "fetchedById": user["id"], "fetchedByName": fetched_by,
+        "fileName": file_name(client_name, pan), "ownerId": owner,
+    }
+    with store.transaction():
+        done = existing_record(pan)
+        if done:   # someone else finished first: still only one KRA per client
+            raise HTTPException(status_code=409, detail=_already_done(done))
+        store.put(FILES, record_id, {"id": record_id, "pdf": base64.b64encode(pdf).decode()})
+        store.put(RECORDS, record_id, record)
+        record["namesUpdated"] = sync_client_name(pan, kra_name)
+    return record
+
+
 @router.get("/records")
 def list_records(current_user: dict = Depends(require_kra)):
     """Every saved KRA the user may see, newest first, and whether Trigger KRA works yet."""
@@ -178,37 +428,43 @@ def trigger_kra(sale_id: str, current_user: dict = Depends(require_kra)):
     if not sale or not _can_see(current_user, _sale_owner(sale)):
         raise HTTPException(status_code=404, detail="That client was not found.")
     info = sale.get("fullClientInfo") or {}
-    pan = (sale.get("panNumber") or info.get("panNumber") or "").strip().upper()
+    pan = _pan_of(sale)
     if not PAN_PATTERN.match(pan):
         raise HTTPException(status_code=400, detail="This client has no valid PAN on the Client Information page.")
+    done = existing_record(pan)
+    if done:
+        raise HTTPException(status_code=409, detail=_already_done(done))
+    if _is_old_client(sale):
+        raise HTTPException(status_code=400, detail="KRA is done only when a client is onboarded as a New Client; "
+                                                    "this is an Old Client sale.")
     client_name = info.get("clientName") or sale.get("contactPerson") or sale.get("clientName") or ""
 
     try:
         rows = fetch_from_cvl(pan)
     except KraNotAvailable as err:
         raise HTTPException(status_code=503, detail=str(err))
+    return _public(_save_kra(pan, rows, client_name, current_user, _sale_owner(sale), sale_id=sale_id,
+                             lead_id=sale.get("leadId")))
 
-    now = datetime.now(timezone.utc)
-    fetched_by = current_user.get("name") or current_user.get("email") or current_user["id"]
-    pdf = render_pdf(client_name, pan, rows, now, fetched_by)
-    record_id = f"kra-{uuid.uuid4().hex[:12]}"
-    record = {
-        "id": record_id,
-        "saleId": sale_id,
-        "pan": pan,
-        "clientName": client_name,
-        "kycStatus": _find_value(rows, "kyc status"),
-        "kraName": _find_value(rows, "kra name"),
-        "fetchedAt": now.isoformat(),
-        "fetchedById": current_user["id"],
-        "fetchedByName": fetched_by,
-        "fileName": file_name(client_name, pan, now),
-        "ownerId": _sale_owner(sale),
-    }
-    with store.transaction():
-        store.put(FILES, record_id, {"id": record_id, "pdf": base64.b64encode(pdf).decode()})
-        store.put(RECORDS, record_id, record)
-    return _public(record)
+
+@router.post("/pan/{pan}/lookup")
+def lookup_pan(pan: str, leadId: str = "", current_user: dict = Depends(get_current_user)):
+    """Client Information Page (New Client): send the PAN to CVL KRA and return the client's Name as the KRA
+    holds it, to fill in the page. Any signed-in user filling in the page may ask. A PAN that already has a KRA
+    is never sent again: its saved Name is returned instead."""
+    pan = (pan or "").strip().upper()
+    if not PAN_PATTERN.match(pan):
+        raise HTTPException(status_code=400, detail="Enter a valid 10-character PAN.")
+    done = existing_record(pan)
+    if done:
+        return {"pan": pan, "name": done.get("kraClientName") or done.get("clientName") or "",
+                "kycStatus": done.get("kycStatus") or "", "alreadyDone": True}
+    try:
+        rows = fetch_from_cvl(pan)
+    except KraNotAvailable as err:
+        raise HTTPException(status_code=503, detail=str(err))
+    record = _save_kra(pan, rows, "", current_user, current_user["id"], lead_id=leadId or None)
+    return {"pan": pan, "name": record["kraClientName"], "kycStatus": record["kycStatus"], "alreadyDone": False}
 
 
 @router.get("/records/{record_id}/pdf")
