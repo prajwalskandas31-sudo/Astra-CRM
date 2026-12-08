@@ -1,0 +1,9 @@
+# HTTPS front door for the CRM (the optional `https` service in docker-compose.yml).
+# CRM_DOMAIN comes from the server's .env. Caddy gets a Let's Encrypt certificate for it on first start, renews
+# it by itself, redirects http:// to https:// and passes every request to the frontend (nginx), which serves
+# the app and proxies /api to the backend. Certificates live in the caddy-data volume.
+{$CRM_DOMAIN} {
+	encode gzip
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy frontend:80
+}
