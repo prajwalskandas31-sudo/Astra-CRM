@@ -102,12 +102,10 @@ jobs:
         if: always()
         run: npm audit --omit=dev --audit-level=high
 
-  # Production is the Swasa server (103.252.192.101:8080): Windows Server 2025 with the CRM in Docker inside
-  # WSL2 (Ubuntu-24.04), app folder /opt/srinivas-crm. Windows OpenSSH has no rsync and lands in PowerShell, so
-  # the commit is streamed as base64 text to deploy/swasa_receive.sh. The deploy key is locked to that script
-  # on the server, which syncs the code (server secrets/data excluded) and runs remote_deploy.sh (backup,
-  # rebuild, smoke test, automatic rollback). Never deploy to the old 200.234.32.65 server again: two servers
-  # would poll the same Telegram bots and split trade calls.
+  # Production is the Swasa server (103.252.192.101:8080): Ubuntu 26.04 LTS (native, since 8 Dec 2026), app
+  # folder /opt/srinivas-crm owned by `user`. The code is rsynced (server secrets/data excluded) and
+  # remote_deploy.sh backs up, rebuilds, smoke-tests and rolls back automatically. Never deploy to the old
+  # 200.234.32.65 server again: two servers would poll the same Telegram bots and split trade calls.
   deploy:
     name: Deploy to server
     needs: [backend-tests, frontend-build, docker-integration]
@@ -120,6 +118,7 @@ jobs:
     env:
       DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
       DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_DIR: /opt/srinivas-crm
     steps:
       - uses: actions/checkout@v4
       - name: Configure SSH
@@ -131,8 +130,9 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
           printf 'Host deploy-target\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/deploy_key\n  IdentitiesOnly yes\n  ServerAliveInterval 30\n' "$DEPLOY_HOST" "$DEPLOY_USER" > ~/.ssh/config
-      - name: Upload, build, verify, roll back on failure
-        run: |
-          { echo "$GITHUB_SHA"; git archive --format=tar.gz HEAD | base64 -w 76; } | ssh deploy-target deploy
+      - name: Sync code (server secrets and data are never touched)
+        run: rsync -az --delete --exclude-from=deploy/rsync-exclude.txt ./ "deploy-target:$DEPLOY_DIR/"
+      - name: Build, verify, roll back on failure
+        run: ssh deploy-target "bash $DEPLOY_DIR/deploy/remote_deploy.sh $GITHUB_SHA"
       - name: Public smoke test
         run: bash deploy/smoke_test.sh "http://$DEPLOY_HOST:8080"

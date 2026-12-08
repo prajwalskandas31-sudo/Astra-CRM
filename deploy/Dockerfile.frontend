@@ -2,7 +2,9 @@
 FROM node:20-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+# The production server has no IPv6 and a slow route to cdn.sheetjs.com (~1 s round trip). Node gives each
+# address only 250 ms before moving to the next (IPv6, unreachable), so npm ci timed out. Allow 5 s per address.
+RUN NODE_OPTIONS=--network-family-autoselection-attempt-timeout=5000 npm ci --no-audit --no-fund
 COPY . .
 ENV VITE_BASE=/ \
     VITE_API_BASE_URL=/api \
