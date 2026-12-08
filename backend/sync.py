@@ -45,25 +45,38 @@ def _lead_owner(lead: dict) -> Optional[str]:
     return None if owner in UNASSIGNED else owner
 
 
-_TEAM_TTL_SECONDS = 30
-_team_cache: Dict[str, tuple] = {}  # user id -> (expires, ids); every browser polls, so cache briefly
+# Every request of a scoped user needs their team. Loading and parsing every user for it (as this once did,
+# per user every 30 s) dominated the CPU with hundreds of users and, inside a save, held the write lock.
+# Now each worker keeps one reporting map, rebuilt only when the users collection changes (one indexed
+# MAX(seq) query tells), and each team is cached against that same version, so changes apply at once.
+_directory: tuple = (None, {})  # (users seq, manager name -> users reporting to them)
+_team_cache: Dict[str, tuple] = {}  # user id -> ((users seq, name, role), ids)
+
+
+def _reports_by_manager() -> tuple:
+    global _directory
+    seq = store.latest_seq("users")
+    if _directory[0] != seq:
+        by_manager: Dict[str, list] = {}
+        for u in store.all("users"):
+            by_manager.setdefault((u.get("reportingTo") or "").strip().lower(), []).append(u)
+        _directory = (seq, by_manager)
+    return _directory
 
 
 def team_ids(user: dict) -> set:
     """The user plus everyone who reports to them, directly or indirectly (reportingTo holds a name)."""
+    seq, by_manager = _reports_by_manager()
+    key = (seq, user.get("name"), user.get("role"))
     cached = _team_cache.get(user["id"])
-    if cached and cached[0] > time.monotonic() and cached[2] == (user.get("name"), user.get("role")):
+    if cached and cached[0] == key:
         return cached[1]
-    ids = _compute_team(user)
-    _team_cache[user["id"]] = (time.monotonic() + _TEAM_TTL_SECONDS, ids, (user.get("name"), user.get("role")))
+    ids = _compute_team(user, by_manager)
+    _team_cache[user["id"]] = (key, ids)
     return ids
 
 
-def _compute_team(user: dict) -> set:
-    users = store.all("users")
-    by_manager: Dict[str, list] = {}
-    for u in users:
-        by_manager.setdefault((u.get("reportingTo") or "").strip().lower(), []).append(u)
+def _compute_team(user: dict, by_manager: Dict[str, list]) -> set:
     ids, queue = {user["id"]}, [user]
     while queue:
         for report in by_manager.get((queue.pop().get("name") or "").strip().lower(), []):
@@ -660,6 +673,8 @@ def push(req: PushRequest, current_user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=413, detail=f"At most {MAX_PUSH_RECORDS} records per sync request.")
     viewer = _Viewer(current_user)
     saved, rejected = {}, {}
+    if not viewer.admin:
+        viewer.team  # work the team out before taking the write lock, which every save in the CRM waits for
 
     with store.transaction():
         for name, changes in req.collections.items():

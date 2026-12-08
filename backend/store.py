@@ -362,6 +362,13 @@ def cursor() -> int:
     return rows[0][0] or 0
 
 
+def latest_seq(collection: str) -> int:
+    """The seq of the collection's most recent write or delete (an index lookup): it changes whenever
+    anything in the collection does, so in-memory caches of a collection can be keyed on it."""
+    rows = _rows("SELECT MAX(seq) FROM records WHERE collection = ?", (collection,))
+    return rows[0][0] or 0
+
+
 def changes(scopes: dict, since: int) -> dict:
     """What changed after `since`, for incremental sync.
 

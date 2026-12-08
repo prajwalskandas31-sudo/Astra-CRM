@@ -1,5 +1,5 @@
 # Build the Vite app, then serve it with nginx (which also proxies /api to the backend).
-FROM node:20-alpine AS build
+FROM node:22-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 # The production server has no IPv6 and a slow route to cdn.sheetjs.com (~1 s round trip). Node gives each
