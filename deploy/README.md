@@ -1,18 +1,18 @@
 # Deployment
 
-> **Production moved on 8 Dec 2026** to the Swasa server: **http://103.252.192.101:8080** (DeepCloud,
-> Windows Server 2025; the CRM runs in Docker inside WSL2 Ubuntu-24.04 at `/opt/srinivas-crm`; SSH
-> `Administrator@103.252.192.101`, key only). The old server `200.234.32.65` keeps its stopped CRM
-> containers and the final pre-move dump in `~/srinivas-crm/backups/cutover-to-swasa-*.dump`. **Never start
-> the CRM backend on both servers**: they would poll the same Telegram bots and split the trade calls.
-> **CI deploys to Swasa**: every push to `main` that passes the tests is streamed to the server and installed
-> by `deploy/swasa_receive.sh` (copy installed at `/opt/srinivas-crm-ci/receive.sh`), which syncs the code
-> (keeping `.env`, `backend/.env`, `secrets/`, `backups/` and `docker-compose.override.yml`) and runs
-> `deploy/remote_deploy.sh` (backup, rebuild, smoke test, automatic rollback). The CI key (`DEPLOY_SSH_KEY`,
-> comment `github-ci-deploy-swasa`) is locked to that one script in
-> `C:\ProgramData\ssh\administrators_authorized_keys`. To redeploy by hand, re-run the workflow
-> (Actions -> CI/CD -> Run workflow on `main`).
-> The override trusts the kill-switch Control Plane's self-signed certificate (`secrets/ca-bundle.pem`).
+> **Production is the Swasa server: http://103.252.192.101:8080** (DeepCloud, 8 vCPU / 30 GB / 500 GB).
+> Since the evening of 8 Dec 2026 it runs **Ubuntu 26.04 LTS natively** (no Windows/WSL any more). The CRM
+> is in `/opt/srinivas-crm`, owned by `user`; SSH `user@103.252.192.101`, key only (passwords disabled,
+> fail2ban on); firewall (ufw) allows only 22 and 8080. It started with a **fresh, empty database** holding
+> only the Super Admin profile (no data was migrated). Server-only files: `.env` (8 workers, PG sized for
+> 30 GB), `backend/.env` (integrations + kill switch), `secrets/credentials.json`, `secrets/ca-bundle.pem`
+> and `docker-compose.override.yml` (trusts the kill-switch Control Plane's self-signed certificate).
+> **CI deploys every passing push to `main`** with rsync + `deploy/remote_deploy.sh` (backup, rebuild,
+> smoke test, automatic rollback). To redeploy by hand: Actions -> CI/CD -> Run workflow on `main`.
+> The old server `200.234.32.65` keeps its stopped CRM and its database as an archive. **Never start the
+> CRM backend on both servers**: they would poll the same Telegram bots and split the trade calls.
+> The server's route to cdn.sheetjs.com is slow (~1 s round trip, no IPv6), hence the longer Node connect
+> timeout in `Dockerfile.frontend`.
 
 The CRM runs as Docker containers on the server (`skanda@200.234.32.65`, folder `~/srinivas-crm`):
 
