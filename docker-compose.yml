@@ -1,5 +1,7 @@
 # Srinivas CRM — run with: docker compose up -d --build
-# Served over plain HTTP on CRM_PORT (default 8080) so it can sit beside the existing site on port 80.
+# Served over plain HTTP on CRM_PORT (default 8080). CRM_BIND_IP=127.0.0.1 keeps that port private to the server
+# (production, which the public reaches only through the `https` service). Dev and prod run side by side as
+# separate compose projects (COMPOSE_PROJECT_NAME in each folder's .env), each with its own database.
 # .env must set JWT_SECRET_KEY and POSTGRES_PASSWORD (deploy/remote_deploy.sh creates the latter if missing).
 name: srinivas-crm
 
@@ -59,14 +61,14 @@ services:
       context: .
       dockerfile: deploy/Dockerfile.frontend
     ports:
-      - "${CRM_PORT:-8080}:80"
+      - "${CRM_BIND_IP:-0.0.0.0}:${CRM_PORT:-8080}:80"
     depends_on:
       - backend
     restart: unless-stopped
 
   # Optional HTTPS front door, off unless the server's .env sets COMPOSE_PROFILES=https and CRM_DOMAIN (a DNS
   # name pointing at the server; ports 80 and 443 open). Caddy gets and renews a free Let's Encrypt certificate
-  # for CRM_DOMAIN and passes every request to the frontend; CRM_PORT keeps working beside it.
+  # for CRM_DOMAIN and passes every request to the frontend over the Docker network.
   https:
     image: caddy:2.8-alpine
     profiles: ["https"]
