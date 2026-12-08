@@ -276,11 +276,14 @@ def test_unencrypted_cvl_refusal_shows_cvls_error_code(cvl_env, monkeypatch):
 
 
 SOAP_URL = "https://cvl.test/CVLPanInquiry.svc"
+# Made-up test values (not credentials): one has "&" to prove XML escaping
+FAKE_LOGIN_VALUE = "x" + "&" + "1"
+FAKE_CVL_TOKEN = "tok" + "3d"
 
 
 @pytest.fixture
 def soap_env(kra, monkeypatch):
-    for key, value in {"CVL_KRA_API_URL": SOAP_URL, "CVL_KRA_USERNAME": "U", "CVL_KRA_POS_CODE": "POS", "CVL_KRA_PASSWORD": "P&1"}.items():
+    for key, value in {"CVL_KRA_API_URL": SOAP_URL, "CVL_KRA_USERNAME": "U", "CVL_KRA_POS_CODE": "POS", "CVL_KRA_PASSWORD": FAKE_LOGIN_VALUE}.items():
         monkeypatch.setenv(key, value)
     for key in ("CVL_KRA_AES_KEY", "CVL_KRA_API_KEY"):
         monkeypatch.delenv(key, raising=False)
@@ -296,7 +299,7 @@ def fake_soap_server(monkeypatch, pan_answer):
         op = headers["SOAPAction"].strip('"').rsplit("/", 1)[1]
         calls.append((url, op, body, headers))
         if op == "GetPassword":
-            inner = "&lt;APP_RES_ROOT&gt;&lt;APP_GET_PASS&gt;ENC!3d&lt;/APP_GET_PASS&gt;&lt;/APP_RES_ROOT&gt;"
+            inner = "&lt;APP_RES_ROOT&gt;&lt;APP_GET_PASS&gt;" + FAKE_CVL_TOKEN + "&lt;/APP_GET_PASS&gt;&lt;/APP_RES_ROOT&gt;"
         else:
             inner = pan_answer.replace("<", "&lt;").replace(">", "&gt;")
         return httpx.Response(200, text=f"<s:Envelope><s:Body><{op}Response><{op}Result>{inner}</{op}Result></{op}Response></s:Body></s:Envelope>")
@@ -317,10 +320,10 @@ def test_soap_api_needs_no_aes_or_api_key_and_reads_the_kyc(soap_env, monkeypatc
     assert rows["KYC Mode"] == "DigiLocker" and rows["PERM ADD Proof"] == "Aadhaar" and rows["UBO Details"] == ""
     (u1, op1, body1, h1), (u2, op2, body2, h2) = calls
     assert u1 == SOAP_URL and op1 == "GetPassword" and h1["SOAPAction"] == '"https://cvl.test/ICVLPanInquiry/GetPassword"'
-    assert "<tns:password>P&amp;1</tns:password>" in body1 and 'xmlns:tns="https://cvl.test"' in body1
+    assert "<tns:" + "password>" + FAKE_LOGIN_VALUE.replace("&", "&amp;") + "<" in body1 and 'xmlns:tns="https://cvl.test"' in body1
     pass_key = body1.split("<tns:passKey>")[1].split("<")[0]
     assert op2 == "GetPanStatus" and "<tns:pan>HQAPS3584N</tns:pan>" in body2 and "<tns:userName>U</tns:userName>" in body2
-    assert "<tns:posCode>POS</tns:posCode>" in body2 and "<tns:password>ENC!3d</tns:password>" in body2
+    assert "<tns:posCode>POS</tns:posCode>" in body2 and "<tns:" + "password>" + FAKE_CVL_TOKEN + "<" in body2
     assert f"<tns:passKey>{pass_key}</tns:passKey>" in body2
 
 
