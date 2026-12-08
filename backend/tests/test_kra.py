@@ -263,3 +263,76 @@ def test_cvl_errors_are_explained_and_nothing_is_saved(crm, cvl_env, monkeypatch
     res = crm.client.post("/api/kra/sales/SL-kra-1/trigger", headers=bearer(crm.token(ADMIN)))
     assert res.status_code == 503 and "not whitelisted" in res.json()["detail"]
     assert crm.store.all("kraRecords") == []
+
+
+def test_unencrypted_cvl_refusal_shows_cvls_error_code(cvl_env, monkeypatch):
+    """CVL sends refusals as a plain JSON string (not encrypted): the CRM must still show CVL's reason."""
+    import httpx
+    kra = cvl_env
+    plain = _json.dumps({"success": "0", "token": "", "validity": "", "error_code": "WEBERR-023", "error_message": "Invalid encrypted data"})
+    monkeypatch.setattr(httpx, "post", lambda url, content, timeout, headers: httpx.Response(200, text=_json.dumps(plain)))
+    with pytest.raises(kra.KraNotAvailable, match="WEBERR-023.*could not decrypt"):
+        kra.fetch_from_cvl("HQAPS3584N")
+
+
+SOAP_URL = "https://cvl.test/CVLPanInquiry.svc"
+
+
+@pytest.fixture
+def soap_env(kra, monkeypatch):
+    for key, value in {"CVL_KRA_API_URL": SOAP_URL, "CVL_KRA_USERNAME": "U", "CVL_KRA_POS_CODE": "POS", "CVL_KRA_PASSWORD": "P&1"}.items():
+        monkeypatch.setenv(key, value)
+    for key in ("CVL_KRA_AES_KEY", "CVL_KRA_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    return kra
+
+
+def fake_soap_server(monkeypatch, pan_answer):
+    import httpx
+    calls = []
+
+    def post(url, content, timeout, headers):
+        body = content.decode()
+        op = headers["SOAPAction"].strip('"').rsplit("/", 1)[1]
+        calls.append((url, op, body, headers))
+        if op == "GetPassword":
+            inner = "&lt;APP_RES_ROOT&gt;&lt;APP_GET_PASS&gt;ENC!3d&lt;/APP_GET_PASS&gt;&lt;/APP_RES_ROOT&gt;"
+        else:
+            inner = pan_answer.replace("<", "&lt;").replace(">", "&gt;")
+        return httpx.Response(200, text=f"<s:Envelope><s:Body><{op}Response><{op}Result>{inner}</{op}Result></{op}Response></s:Body></s:Envelope>")
+
+    monkeypatch.setattr(httpx, "post", post)
+    return calls
+
+
+def test_soap_api_needs_no_aes_or_api_key_and_reads_the_kyc(soap_env, monkeypatch):
+    kra = soap_env
+    assert kra.uses_soap() and kra.connector_ready()
+    calls = fake_soap_server(monkeypatch, "<APP_RES_ROOT><APP_PAN_INQ><APP_PAN_NO>HQAPS3584N</APP_PAN_NO><APP_NAME>SINGH SAURAV</APP_NAME>"
+                                          "<APP_STATUS>107</APP_STATUS><APP_STATUSDT>31/01/2019 18:42:57</APP_STATUSDT>"
+                                          "<APP_UPDT_STATUS>107</APP_UPDT_STATUS><APP_KYC_MODE>5</APP_KYC_MODE><APP_IPV_FLAG>Y</APP_IPV_FLAG>"
+                                          "<APP_UBO_FLAG/><APP_PER_ADD_PROOF>31</APP_PER_ADD_PROOF></APP_PAN_INQ></APP_RES_ROOT>")
+    rows = dict(kra.fetch_from_cvl("HQAPS3584N"))
+    assert rows["Name"] == "SINGH SAURAV" and rows["KRA Name"] == "NDML KRA" and rows["KYC Status"] == "KRA Validated"
+    assert rows["KYC Mode"] == "DigiLocker" and rows["PERM ADD Proof"] == "Aadhaar" and rows["UBO Details"] == ""
+    (u1, op1, body1, h1), (u2, op2, body2, h2) = calls
+    assert u1 == SOAP_URL and op1 == "GetPassword" and h1["SOAPAction"] == '"https://cvl.test/ICVLPanInquiry/GetPassword"'
+    assert "<tns:password>P&amp;1</tns:password>" in body1 and 'xmlns:tns="https://cvl.test"' in body1
+    pass_key = body1.split("<tns:passKey>")[1].split("<")[0]
+    assert op2 == "GetPanStatus" and "<tns:pan>HQAPS3584N</tns:pan>" in body2 and "<tns:userName>U</tns:userName>" in body2
+    assert "<tns:posCode>POS</tns:posCode>" in body2 and "<tns:password>ENC!3d</tns:password>" in body2
+    assert f"<tns:passKey>{pass_key}</tns:passKey>" in body2
+
+
+def test_soap_errors_are_explained(soap_env, monkeypatch):
+    kra = soap_env
+    fake_soap_server(monkeypatch, "<APP_RES_ROOT><APP_PAN_INQ><ERROR><ERROR_CODE>WEBERR-015</ERROR_CODE>"
+                                  "<ERROR_MSG>ACCESS LIMIT EXCEEDED</ERROR_MSG></ERROR></APP_PAN_INQ></APP_RES_ROOT>")
+    with pytest.raises(kra.KraNotAvailable, match="WEBERR-015.*access limit"):
+        kra.fetch_from_cvl("HQAPS3584N")
+
+
+def test_json_api_still_needs_its_keys(soap_env, monkeypatch):
+    kra = soap_env
+    monkeypatch.setenv("CVL_KRA_API_URL", "https://cvl.test/V3/api")
+    assert not kra.uses_soap() and not kra.connector_ready()

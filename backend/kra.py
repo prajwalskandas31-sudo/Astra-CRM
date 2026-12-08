@@ -57,10 +57,14 @@ FILES = "kraFiles"       # the PDF of each record, base64, same id
 IST = timezone(timedelta(hours=5, minutes=30))
 PAN_PATTERN = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
 
-# backend/.env keys for the CVL KRA API. CVL_KRA_API_URL is the API base, without the method name:
-#   UAT  https://krapancheck.cvlindia.com/V3/api      LIVE  https://api.kracvl.com/int/api
+# backend/.env keys for the CVL KRA API. CVL_KRA_API_URL picks which of CVL's two APIs is used:
+#   JSON "KYC Status API" v2.6 (AES + API key), the base without the method name:
+#     UAT  https://krapancheck.cvlindia.com/V3/api      LIVE  https://api.kracvl.com/int/api
+#   SOAP "Intermediaries Web Services" v6.0 (username / POS code / password only), the .svc address:
+#     UAT  https://krapancheck.cvlindia.com/CVLPanInquiry.svc   LIVE  https://pancheck.www.kracvl.com/CVLPanInquiry.svc
 ENV_KEYS = ("CVL_KRA_API_URL", "CVL_KRA_USERNAME", "CVL_KRA_POS_CODE", "CVL_KRA_PASSWORD",
             "CVL_KRA_AES_KEY", "CVL_KRA_API_KEY")
+SOAP_KEYS = ENV_KEYS[:4]   # the SOAP API needs no AES key or API key
 USER_AGENT = "CustomUsrAgnt"   # the value CVL's document gives for the user-agent header
 TIMEOUT = 30
 
@@ -76,9 +80,16 @@ def cvl_settings() -> dict:
     return {key: (os.environ.get(key) or "").strip() for key in ENV_KEYS}
 
 
+def uses_soap(settings: Optional[dict] = None) -> bool:
+    """True when CVL_KRA_API_URL is a SOAP (.svc) address rather than the JSON API base."""
+    url = (settings or cvl_settings())["CVL_KRA_API_URL"].lower().rstrip("/")
+    return url.endswith(".svc")
+
+
 def connector_ready() -> bool:
-    """True once every CVL credential is in backend/.env."""
-    return all(cvl_settings().values())
+    """True once every credential the chosen CVL API needs is in backend/.env."""
+    s = cvl_settings()
+    return all(s[k] for k in (SOAP_KEYS if uses_soap(s) else ENV_KEYS))
 
 
 # --- Encryption (CVL "KYC Status API" v2.6, section 3): AES/CBC/PKCS5 with a random IV per message. The AES key
@@ -117,6 +128,9 @@ CVL_ERRORS = {
     "WEBERR-001": "CVL refused the login (User ID / POS code / password, access not set, or password expired).",
     "WEBERR-015": "CVL's access limit is exceeded for today.",
     "WEBERR-020": "CVL refused the session token.",
+    "WEBERR-022": "CVL did not receive the encrypted request.",
+    "WEBERR-023": "CVL could not decrypt the request: the AES key / API key are not valid for this CVL address "
+                  "(for example test keys used on the live address).",
     "WEBERR-026": "CVL refused the API key.",
     "WEBERR-027": "CVL says the PAN format is invalid.",
     "WEBERR-029": "CVL refused the request because the CRM server's IP address is not whitelisted with CVL KRA.",
@@ -136,10 +150,17 @@ def _call(method: str, payload: dict, headers: dict) -> dict:
                          headers={"Content-Type": "application/json", "User-Agent": USER_AGENT, **headers})
     except httpx.HTTPError as err:
         raise KraNotAvailable(f"CVL KRA could not be reached ({type(err).__name__}). Please try again.") from None
+    answer = None
     try:
         answer = json.loads(decrypt(s["CVL_KRA_AES_KEY"], res.text))
-    except Exception:   # noqa: BLE001 - not an encrypted answer (e.g. an HTML error page)
-        raise KraNotAvailable(f"CVL KRA answered {method} with HTTP {res.status_code} and no readable data.") from None
+    except Exception:   # noqa: BLE001 - CVL sends refusals unencrypted: a JSON string holding the JSON answer
+        try:
+            plain = json.loads(res.text)
+            answer = json.loads(plain) if isinstance(plain, str) else plain
+        except Exception:   # noqa: BLE001 - neither (e.g. an HTML error page)
+            answer = None
+    if not isinstance(answer, dict):
+        raise KraNotAvailable(f"CVL KRA answered {method} with HTTP {res.status_code} and no readable data.")
     code = str(answer.get("error_code") or "").strip()
     if code:
         detail = CVL_ERRORS.get(code) or answer.get("error_message") or "Unknown error."
@@ -220,12 +241,76 @@ def pan_status_rows(inq: dict) -> List[Tuple[str, str]]:
     ]
 
 
+# --- SOAP API (CVL "Intermediaries (SEBI registered) Web Services" v6.0, CVLPanInquiry.svc): GetPassword turns
+# the password into an encrypted one for a passKey we choose; GetPanStatus takes pan, userName, posCode, that
+# encrypted password and the same passKey. The answer is XML (APP_RES_ROOT / APP_PAN_INQ, or ERROR).
+_SOAP_TAG = re.compile(r"<([A-Z][A-Z_]*)\s*/>|<([A-Z][A-Z_]*)>([^<]*)</\2>")
+
+
+def _soap_call(operation: str, fields: dict) -> str:
+    """POST one SOAP request to CVL and return the answer's text with its inner XML unescaped."""
+    import html
+    import httpx
+    s = cvl_settings()
+    url = s["CVL_KRA_API_URL"].rstrip("/")
+    parts = urllib.parse.urlsplit(url)
+    ns = f"{parts.scheme}://{parts.netloc}"   # the service namespace is the host, as in CVL's WSDL
+    inner = "".join(f"<tns:{k}>{escape(str(v))}</tns:{k}>" for k, v in fields.items())
+    envelope = ('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" '
+                f'xmlns:tns="{ns}"><soap:Body><tns:{operation}><tns:webApi>{inner}</tns:webApi>'
+                f'</tns:{operation}></soap:Body></soap:Envelope>')
+    try:
+        res = httpx.post(url, content=envelope.encode("utf-8"), timeout=TIMEOUT,
+                         headers={"Content-Type": "text/xml; charset=utf-8",
+                                  "SOAPAction": f'"{ns}/ICVLPanInquiry/{operation}"'})
+    except httpx.HTTPError as err:
+        raise KraNotAvailable(f"CVL KRA could not be reached ({type(err).__name__}). Please try again.") from None
+    text = html.unescape(res.text or "")
+    errors = dict((m[1], m[2]) for m in _SOAP_TAG.findall(text) if m[1] in ("ERROR_CODE", "ERROR_MSG"))
+    if errors.get("ERROR_CODE"):
+        code = errors["ERROR_CODE"].strip()
+        raise KraNotAvailable(f"CVL KRA ({code}): {CVL_ERRORS.get(code) or errors.get('ERROR_MSG') or 'Unknown error.'}")
+    if res.status_code != 200:
+        raise KraNotAvailable(f"CVL KRA answered {operation} with HTTP {res.status_code}.")
+    return text
+
+
+def _soap_tags(text: str) -> dict:
+    """APP_* values of an XML answer as a dict (self-closing tags are blank)."""
+    out = {}
+    for empty, name, value in _SOAP_TAG.findall(text):
+        if empty:
+            out.setdefault(empty, "")
+        elif name not in out:
+            out[name] = value.strip()
+    return out
+
+
+def _fetch_soap(pan: str) -> dict:
+    """GetPassword, then GetPanStatus: the APP_PAN_INQ details as a dict."""
+    import secrets
+    s = cvl_settings()
+    pass_key = secrets.token_hex(8)
+    encrypted = _soap_tags(_soap_call("GetPassword", {"password": s["CVL_KRA_PASSWORD"], "passKey": pass_key})).get("APP_GET_PASS")
+    if not encrypted:
+        raise KraNotAvailable("CVL KRA did not return the encrypted password (GetPassword).")
+    text = _soap_call("GetPanStatus", {"pan": pan, "userName": s["CVL_KRA_USERNAME"], "posCode": s["CVL_KRA_POS_CODE"],
+                                       "password": encrypted, "passKey": pass_key})
+    block = re.search(r"<APP_PAN_INQ>(.*?)</APP_PAN_INQ>", text, re.S)
+    return _soap_tags(block.group(1)) if block else {}
+
+
 def fetch_from_cvl(pan: str) -> List[Tuple[str, str]]:
     """The KYC details CVL KRA holds for this PAN (GetPanStatus: the client's KYC across all KRAs), as
     (label, value) rows in the order the CVL portal's KYC Inquiry page shows them."""
     if not connector_ready():
         raise KraNotAvailable("The CVL KRA connection is not set up yet: the CVL credentials are not on the "
                               "server. Nothing was sent to CVL.")
+    if uses_soap():
+        inq = _fetch_soap(pan)
+        if not inq:
+            raise KraNotAvailable("CVL KRA returned no KYC details for this PAN.")
+        return pan_status_rows(inq)
     s = cvl_settings()
     answer = _call("GetPanStatus", {"pan": pan, "poscode": s["CVL_KRA_POS_CODE"]}, {"Token": _token()})
     details = answer.get("resdtls")
