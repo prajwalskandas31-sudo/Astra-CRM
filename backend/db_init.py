@@ -7,6 +7,8 @@ backend/data is imported the first time, then left on disk untouched as a fallba
 
     python -m backend.db_init                       # create tables, seed an empty database
     python -m backend.db_init --apply-credentials   # also reset passwords from secrets/credentials.json
+
+To set one account's password by hand (hidden prompt): python -m backend.reset_password --email <email>
 """
 import copy
 import json
@@ -38,8 +40,14 @@ LEGACY_VALUES = {"paid_clients_deleted.json": "paidClientsDeleted", "telegram_se
 
 
 def _seed_users() -> None:
+    """With a credentials file (every server), only the Super Admin and the accounts the file lists are
+    created, so a fresh production database never starts with the built-in sample staff. Without one
+    (local development) every sample account is created."""
     creds = read_credentials_file()
     for user in copy.deepcopy(seed.USERS_DB):
+        listed = (user.get("email") or "").lower() in (creds or {})
+        if creds is not None and not listed and user.get("role") != "Super Admin":
+            continue
         seed_password(user, creds)
         store.put("users", user["id"], user)
 
