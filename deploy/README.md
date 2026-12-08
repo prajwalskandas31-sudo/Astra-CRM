@@ -5,9 +5,13 @@
 > `Administrator@103.252.192.101`, key only). The old server `200.234.32.65` keeps its stopped CRM
 > containers and the final pre-move dump in `~/srinivas-crm/backups/cutover-to-swasa-*.dump`. **Never start
 > the CRM backend on both servers**: they would poll the same Telegram bots and split the trade calls.
-> The CI deploy job is paused until it targets Swasa. To update Swasa by hand: ship a `git archive` of `main`
-> into `/opt/srinivas-crm` (it keeps `.env`, `backend/.env`, `secrets/`, `backups/` and
-> `docker-compose.override.yml`), then run `bash deploy/remote_deploy.sh <sha>` there as root.
+> **CI deploys to Swasa**: every push to `main` that passes the tests is streamed to the server and installed
+> by `deploy/swasa_receive.sh` (copy installed at `/opt/srinivas-crm-ci/receive.sh`), which syncs the code
+> (keeping `.env`, `backend/.env`, `secrets/`, `backups/` and `docker-compose.override.yml`) and runs
+> `deploy/remote_deploy.sh` (backup, rebuild, smoke test, automatic rollback). The CI key (`DEPLOY_SSH_KEY`,
+> comment `github-ci-deploy-swasa`) is locked to that one script in
+> `C:\ProgramData\ssh\administrators_authorized_keys`. To redeploy by hand, re-run the workflow
+> (Actions -> CI/CD -> Run workflow on `main`).
 > The override trusts the kill-switch Control Plane's self-signed certificate (`secrets/ca-bundle.pem`).
 
 The CRM runs as Docker containers on the server (`skanda@200.234.32.65`, folder `~/srinivas-crm`):
