@@ -1,5 +1,15 @@
 # Deployment
 
+> **Production moved on 8 Dec 2026** to the Swasa server: **http://103.252.192.101:8080** (DeepCloud,
+> Windows Server 2025; the CRM runs in Docker inside WSL2 Ubuntu-24.04 at `/opt/srinivas-crm`; SSH
+> `Administrator@103.252.192.101`, key only). The old server `200.234.32.65` keeps its stopped CRM
+> containers and the final pre-move dump in `~/srinivas-crm/backups/cutover-to-swasa-*.dump`. **Never start
+> the CRM backend on both servers**: they would poll the same Telegram bots and split the trade calls.
+> The CI deploy job is paused until it targets Swasa. To update Swasa by hand: ship a `git archive` of `main`
+> into `/opt/srinivas-crm` (it keeps `.env`, `backend/.env`, `secrets/`, `backups/` and
+> `docker-compose.override.yml`), then run `bash deploy/remote_deploy.sh <sha>` there as root.
+> The override trusts the kill-switch Control Plane's self-signed certificate (`secrets/ca-bundle.pem`).
+
 The CRM runs as Docker containers on the server (`skanda@200.234.32.65`, folder `~/srinivas-crm`):
 
 | Container | Role |
