@@ -64,6 +64,25 @@ services:
       - backend
     restart: unless-stopped
 
+  # Optional HTTPS front door, off unless the server's .env sets COMPOSE_PROFILES=https and CRM_DOMAIN (a DNS
+  # name pointing at the server; ports 80 and 443 open). Caddy gets and renews a free Let's Encrypt certificate
+  # for CRM_DOMAIN and passes every request to the frontend; CRM_PORT keeps working beside it.
+  https:
+    image: caddy:2.8-alpine
+    profiles: ["https"]
+    environment:
+      CRM_DOMAIN: ${CRM_DOMAIN:-}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - frontend
+    restart: unless-stopped
+
   # Nightly compressed database dumps into ./backups on the host (kept 14 days)
   backup:
     image: postgres:16.4-alpine
@@ -83,3 +102,5 @@ services:
 volumes:
   crm-data:
   crm-db:
+  caddy-data:
+  caddy-config:
