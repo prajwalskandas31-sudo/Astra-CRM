@@ -1,6 +1,8 @@
 name: CI/CD
 
-# Every PR and every push to main is tested. Pushes to main that pass all gates deploy to the server.
+# Every PR and every push to main is tested. A push to main that passes all gates deploys to DEV
+# (http://103.252.192.101:8080); after DEV is healthy the run waits for the owner's approval on the
+# `production` environment (required reviewer) before deploying to PROD (https://crm.unitetech.trade).
 on:
   push:
     branches: [main]
@@ -10,8 +12,10 @@ on:
 permissions:
   contents: read
 
+# PRs: a new push cancels the older run. main: runs are not grouped here (a run waiting for approval must not
+# hold back the next DEV deploy); the deploy jobs carry their own concurrency groups instead.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -102,16 +106,55 @@ jobs:
         if: always()
         run: npm audit --omit=dev --audit-level=high
 
-  # Production is the Swasa server (103.252.192.101:8080): Ubuntu 26.04 LTS (native, since 8 Dec 2026), app
-  # folder /opt/srinivas-crm owned by `user`. The code is rsynced (server secrets/data excluded) and
-  # remote_deploy.sh backs up, rebuilds, smoke-tests and rolls back automatically. Never deploy to the old
-  # 200.234.32.65 server again: two servers would poll the same Telegram bots and split trade calls.
-  deploy:
-    name: Deploy to server
+  # Both environments live on the Swasa server (103.252.192.101, Ubuntu 26.04 LTS) as separate compose
+  # projects with their own databases: DEV in /opt/srinivas-crm-dev (port 8080, integrations off) and PROD in
+  # /opt/srinivas-crm (HTTPS via the `https` service; its 8080-style port is bound to localhost only). The code
+  # is rsynced (server secrets/data excluded) and remote_deploy.sh backs up, rebuilds, smoke-tests and rolls
+  # back automatically. Never deploy to the old 200.234.32.65 server again: two servers would poll the same
+  # Telegram bots and split trade calls.
+  deploy-dev:
+    name: Deploy to DEV
     needs: [backend-tests, frontend-build, docker-integration]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    environment: production
+    environment:
+      name: development
+      url: http://103.252.192.101:8080
+    concurrency:
+      group: dev-deploy
+      cancel-in-progress: false
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_DIR: /opt/srinivas-crm-dev
+    steps:
+      - uses: actions/checkout@v5
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host deploy-target\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/deploy_key\n  IdentitiesOnly yes\n  ServerAliveInterval 30\n' "$DEPLOY_HOST" "$DEPLOY_USER" > ~/.ssh/config
+      - name: Sync code (server secrets and data are never touched)
+        run: rsync -az --delete --exclude-from=deploy/rsync-exclude.txt ./ "deploy-target:$DEPLOY_DIR/"
+      - name: Build, verify, roll back on failure
+        run: ssh deploy-target "bash $DEPLOY_DIR/deploy/remote_deploy.sh $GITHUB_SHA"
+      - name: Public smoke test
+        run: bash deploy/smoke_test.sh "http://$DEPLOY_HOST:8080"
+
+  # Waits for the owner's approval (required reviewer on the `production` environment) once DEV is healthy.
+  # If a newer run reaches this point while one is waiting, GitHub keeps only the newest waiting run.
+  deploy:
+    name: Deploy to PROD (needs approval)
+    needs: [deploy-dev]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://crm.unitetech.trade
     concurrency:
       group: production-deploy
       cancel-in-progress: false
@@ -135,4 +178,4 @@ jobs:
       - name: Build, verify, roll back on failure
         run: ssh deploy-target "bash $DEPLOY_DIR/deploy/remote_deploy.sh $GITHUB_SHA"
       - name: Public smoke test
-        run: bash deploy/smoke_test.sh "http://$DEPLOY_HOST:8080"
+        run: bash deploy/smoke_test.sh "https://crm.unitetech.trade"
