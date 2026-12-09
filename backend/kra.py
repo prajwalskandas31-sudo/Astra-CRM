@@ -70,7 +70,12 @@ TIMEOUT = 30
 
 
 class KraNotAvailable(Exception):
-    """CVL KRA cannot be asked right now (not set up, or CVL refused); the message is shown to the user."""
+    """CVL KRA cannot be asked right now (not set up, or CVL refused); the message is shown to the user.
+    `code` is CVL's error code (e.g. WEBERR-028) when CVL gave one."""
+
+    def __init__(self, message: str, code: str = ""):
+        super().__init__(message)
+        self.code = code
 
 
 # ==========================================
@@ -133,10 +138,17 @@ CVL_ERRORS = {
                   "(for example test keys used on the live address).",
     "WEBERR-026": "CVL refused the API key.",
     "WEBERR-027": "CVL says the PAN format is invalid.",
+    "WEBERR-028": "CVL already has a live session token from an earlier login (one at a time, valid up to a day).",
     "WEBERR-029": "CVL refused the request because the CRM server's IP address is not whitelisted with CVL KRA.",
 }
 
-_token_cache = {"token": "", "expires": datetime.min.replace(tzinfo=timezone.utc)}
+# CVL issues ONE session token per login at a time (valid 1 day) and refuses another GetToken while it is valid
+# (WEBERR-028 "Duplicate request"), with no way to fetch the live one again. So the token is kept in the database
+# (kv, server-only: never synced to browsers), shared by every backend worker and the server's test script, and
+# only one worker at a time may log in (a dedicated lock, not the CRM's write lock).
+TOKEN_VALUE = "cvlKraToken"
+_TOKEN_LOCK_KEY = 7_340_003   # any constant (7_340_001 = store writes, 7_340_002 = Telegram poller)
+LOCKED_OUT_RETRY = timedelta(minutes=30)   # after a WEBERR-028, do not ask CVL for a token again before this
 
 
 def _call(method: str, payload: dict, headers: dict) -> dict:
@@ -164,26 +176,104 @@ def _call(method: str, payload: dict, headers: dict) -> dict:
     code = str(answer.get("error_code") or "").strip()
     if code:
         detail = CVL_ERRORS.get(code) or answer.get("error_message") or "Unknown error."
-        raise KraNotAvailable(f"CVL KRA ({code}): {detail}")
+        raise KraNotAvailable(f"CVL KRA ({code}): {detail}", code)
     return answer
 
 
-def _token() -> str:
-    """The session token from GetToken, kept until shortly before CVL says it expires (1 day by default)."""
-    now = datetime.now(timezone.utc)
-    if _token_cache["token"] and now < _token_cache["expires"]:
-        return _token_cache["token"]
-    s = cvl_settings()
-    answer = _call("GetToken", {"username": s["CVL_KRA_USERNAME"], "poscode": s["CVL_KRA_POS_CODE"],
-                                "password": s["CVL_KRA_PASSWORD"]}, {"api_key": s["CVL_KRA_API_KEY"]})
-    if str(answer.get("success")) != "1" or not answer.get("token"):
-        raise KraNotAvailable("CVL KRA did not issue a session token: " + str(answer.get("error_message") or "no reason given"))
+def _login_id(s: dict) -> str:
+    """Which CVL login a saved token belongs to: new credentials or a new address never reuse an old token."""
+    import hashlib
+    raw = "|".join(s[k] for k in ("CVL_KRA_API_URL", "CVL_KRA_USERNAME", "CVL_KRA_POS_CODE", "CVL_KRA_API_KEY"))
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def _when(text) -> Optional[datetime]:
     try:
-        expires = datetime.strptime(str(answer.get("validity")), "%Y%m%d%H%M%S").replace(tzinfo=IST)
-    except ValueError:
-        expires = now + timedelta(hours=23)
-    _token_cache.update(token=answer["token"], expires=expires - timedelta(minutes=10))
-    return answer["token"]
+        return datetime.fromisoformat(str(text))
+    except (TypeError, ValueError):
+        return None
+
+
+def _saved_token(s: dict, now: datetime) -> dict:
+    """The shared token state for the current login: {"token", "expires"} or {"lockedUntil"}; {} if none."""
+    saved = store.get_value(TOKEN_VALUE) or {}
+    if not isinstance(saved, dict) or saved.get("login") != _login_id(s):
+        return {}
+    expires, locked = _when(saved.get("expires")), _when(saved.get("lockedUntil"))
+    if saved.get("token") and expires and now < expires:
+        return saved
+    if locked and now < locked:
+        return saved
+    return {}
+
+
+def _locked_out_message(until: datetime) -> str:
+    return ("CVL KRA is busy with an earlier login session (CVL allows one at a time, for up to a day). The CRM "
+            f"will try again after {until.astimezone(IST).strftime('%d %b %Y, %I:%M %p')} IST; until then enter the "
+            "Client Name exactly as on the PAN card.")
+
+
+def _token(stale: str = "") -> str:
+    """The shared CVL session token, from the database; a new GetToken only when there is none (or `stale`, the
+    token CVL just refused, is still the saved one). One worker logs in at a time; the rest then reuse its token."""
+    s = cvl_settings()
+    now = datetime.now(timezone.utc)
+    saved = _saved_token(s, now)
+    if saved.get("token") and saved["token"] != stale:
+        return saved["token"]
+    with store.named_lock(_TOKEN_LOCK_KEY):
+        now = datetime.now(timezone.utc)
+        saved = _saved_token(s, now)   # another worker may have logged in while this one waited
+        if saved.get("token") and saved["token"] != stale:
+            return saved["token"]
+        if saved.get("lockedUntil") and not saved.get("token"):
+            raise KraNotAvailable(_locked_out_message(_when(saved["lockedUntil"])), "WEBERR-028")
+        try:
+            answer = _call("GetToken", {"username": s["CVL_KRA_USERNAME"], "poscode": s["CVL_KRA_POS_CODE"],
+                                        "password": s["CVL_KRA_PASSWORD"]}, {"api_key": s["CVL_KRA_API_KEY"]})
+        except KraNotAvailable as err:
+            if err.code != "WEBERR-028":
+                raise
+            # A token from an earlier login is still live at CVL and cannot be fetched again: wait, do not hammer
+            until = now + LOCKED_OUT_RETRY
+            store.set_value(TOKEN_VALUE, {"login": _login_id(s), "lockedUntil": until.isoformat()})
+            raise KraNotAvailable(_locked_out_message(until), err.code) from None
+        if str(answer.get("success")) != "1" or not answer.get("token"):
+            raise KraNotAvailable("CVL KRA did not issue a session token: "
+                                  + str(answer.get("error_message") or "no reason given"))
+        try:
+            expires = datetime.strptime(str(answer.get("validity")), "%Y%m%d%H%M%S").replace(tzinfo=IST)
+        except ValueError:
+            expires = now + timedelta(hours=23)
+        store.set_value(TOKEN_VALUE, {"login": _login_id(s), "token": answer["token"],
+                                      "expires": (expires - timedelta(minutes=10)).isoformat(),
+                                      "issuedAt": now.isoformat()})
+        return answer["token"]
+
+
+def _pan_status(pan: str) -> dict:
+    """GetPanStatus with the shared token; if CVL refuses the token (WEBERR-020), log in again once and retry."""
+    s = cvl_settings()
+    token = _token()
+    try:
+        return _call("GetPanStatus", {"pan": pan, "poscode": s["CVL_KRA_POS_CODE"]}, {"Token": token})
+    except KraNotAvailable as err:
+        if err.code != "WEBERR-020":
+            raise
+    return _call("GetPanStatus", {"pan": pan, "poscode": s["CVL_KRA_POS_CODE"]}, {"Token": _token(stale=token)})
+
+
+def check_login() -> str:
+    """For the server's test script: makes sure the shared token works (logging in only if there is none), so a
+    test never takes CVL's one token away from the CRM. Returns a short, value-free summary."""
+    if not connector_ready():
+        raise KraNotAvailable("The CVL KRA credentials are not on the server.")
+    if uses_soap():
+        return "SOAP address set; tested on the first lookup."
+    _token()
+    saved = store.get_value(TOKEN_VALUE) or {}
+    until = _when(saved.get("expires"))
+    return f"token ready until {until.astimezone(IST).strftime('%d %b %Y, %I:%M %p')} IST" if until else "token ready"
 
 
 # APP_STATUS: the first digit is the KRA that holds the KYC, the last two the status (section 2.2.5)
@@ -311,8 +401,7 @@ def fetch_from_cvl(pan: str) -> List[Tuple[str, str]]:
         if not inq:
             raise KraNotAvailable("CVL KRA returned no KYC details for this PAN.")
         return pan_status_rows(inq)
-    s = cvl_settings()
-    answer = _call("GetPanStatus", {"pan": pan, "poscode": s["CVL_KRA_POS_CODE"]}, {"Token": _token()})
+    answer = _pan_status(pan)
     details = answer.get("resdtls")
     if isinstance(details, str):
         try:
