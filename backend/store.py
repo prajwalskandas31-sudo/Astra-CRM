@@ -500,3 +500,24 @@ def update_value(name: str, default):
         box = [get_value(name, default)]
         yield box
         set_value(name, box[0])
+
+
+_named_locks: dict = {}
+
+
+@contextlib.contextmanager
+def named_lock(key: int):
+    """Run a block in one backend worker at a time, across every worker process, WITHOUT holding the write lock
+    (so a slow outside call inside it never stops other saves). Postgres: a session advisory lock on its own
+    pooled connection; SQLite (local, one process): a thread lock."""
+    db = backend()
+    if db.name != "postgres":
+        with _named_locks.setdefault(key, threading.Lock()):
+            yield
+        return
+    with db.connect() as conn:
+        conn.execute("SELECT pg_advisory_lock(%s)", (key,))
+        try:
+            yield
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(%s)", (key,))

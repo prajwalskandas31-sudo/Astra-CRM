@@ -217,7 +217,7 @@ def cvl_env(kra, monkeypatch):
     for key, value in {"CVL_KRA_API_URL": "https://cvl.test/V3/api", "CVL_KRA_USERNAME": "U", "CVL_KRA_POS_CODE": "POS",
                        "CVL_KRA_PASSWORD": "P", "CVL_KRA_AES_KEY": AES_KEY, "CVL_KRA_API_KEY": "K"}.items():
         monkeypatch.setenv(key, value)
-    kra._token_cache.update(token="", expires=kra.datetime.min.replace(tzinfo=kra.timezone.utc))
+    kra.store.delete("kv", kra.TOKEN_VALUE)
     return kra
 
 
@@ -255,6 +255,77 @@ def test_fetch_from_cvl_gets_a_token_then_the_pan_status(cvl_env, monkeypatch):
     # The token is reused until it expires
     kra.fetch_from_cvl("HQAPS3584N")
     assert [c[0] for c in calls] == ["GetToken", "GetPanStatus", "GetPanStatus"]
+
+
+PAN_OK = {"resdtls": _json.dumps({"APP_PAN_INQ": {"APP_PAN_NO": "HQAPS3584N", "APP_NAME": "SINGH SAURAV SANJAY",
+                                                   "APP_STATUS": "107"}}), "error_code": "", "error_message": ""}
+TOKEN_OK = {"success": "1", "token": "TKN", "validity": "20991231000000", "error_code": "", "error_message": ""}
+
+
+def test_the_token_is_shared_through_the_database_not_per_worker(cvl_env, monkeypatch):
+    """CVL gives one token at a time: a second worker (empty memory) must reuse it, never log in again."""
+    kra = cvl_env
+    calls = fake_cvl_server(kra, monkeypatch, {"GetToken": TOKEN_OK, "GetPanStatus": PAN_OK})
+    kra.fetch_from_cvl("HQAPS3584N")
+    saved = kra.store.get_value(kra.TOKEN_VALUE)
+    assert saved["token"] == "TKN" and saved["login"] and "password" not in _json.dumps(saved).lower()
+    kra.fetch_from_cvl("HQAPS3584N")
+    assert kra.check_login().startswith("token ready")   # the server's test script reuses it too
+    assert [c[0] for c in calls] == ["GetToken", "GetPanStatus", "GetPanStatus"]
+
+
+def test_new_credentials_never_reuse_the_old_token(cvl_env, monkeypatch):
+    kra = cvl_env
+    calls = fake_cvl_server(kra, monkeypatch, {"GetToken": TOKEN_OK, "GetPanStatus": PAN_OK})
+    kra.fetch_from_cvl("HQAPS3584N")
+    monkeypatch.setenv("CVL_KRA_USERNAME", "NEWUSER")
+    kra.fetch_from_cvl("HQAPS3584N")
+    assert [c[0] for c in calls] == ["GetToken", "GetPanStatus", "GetToken", "GetPanStatus"]
+
+
+def test_duplicate_token_refusal_waits_instead_of_asking_cvl_again(cvl_env, monkeypatch):
+    """WEBERR-028: an earlier login's token is still live at CVL. Say when the CRM will retry; do not hammer CVL."""
+    kra = cvl_env
+    calls = fake_cvl_server(kra, monkeypatch, {"GetToken": {"success": "0", "token": "", "validity": "",
+                                                            "error_code": "WEBERR-028", "error_message": "Duplicate request"}})
+    with pytest.raises(kra.KraNotAvailable, match="earlier login session.*try again after") as err:
+        kra.fetch_from_cvl("HQAPS3584N")
+    assert err.value.code == "WEBERR-028"
+    with pytest.raises(kra.KraNotAvailable, match="earlier login session"):
+        kra.fetch_from_cvl("HQAPS3584N")
+    assert [c[0] for c in calls] == ["GetToken"]   # the second lookup did not call CVL at all
+    # Once the wait is over, the CRM logs in again by itself
+    saved = kra.store.get_value(kra.TOKEN_VALUE)
+    saved["lockedUntil"] = "2000-01-01T00:00:00+00:00"
+    kra.store.set_value(kra.TOKEN_VALUE, saved)
+    calls_ok = fake_cvl_server(kra, monkeypatch, {"GetToken": TOKEN_OK, "GetPanStatus": PAN_OK})
+    assert dict(kra.fetch_from_cvl("HQAPS3584N"))["Name"] == "SINGH SAURAV SANJAY"
+    assert [c[0] for c in calls_ok] == ["GetToken", "GetPanStatus"]
+
+
+def test_a_refused_token_is_replaced_once(cvl_env, monkeypatch):
+    """WEBERR-020 (CVL no longer accepts the saved token): log in again once and repeat the lookup."""
+    import httpx
+    kra = cvl_env
+    kra.store.set_value(kra.TOKEN_VALUE, {"login": kra._login_id(kra.cvl_settings()), "token": "OLD",
+                                          "expires": "2099-01-01T00:00:00+00:00"})
+    calls = []
+
+    def post(url, content, timeout, headers):
+        method = url.rsplit("/", 1)[1]
+        calls.append((method, headers.get("Token")))
+        if method == "GetToken":
+            answer = {**TOKEN_OK, "token": "NEW"}
+        elif headers.get("Token") == "OLD":
+            answer = {"resdtls": "", "error_code": "WEBERR-020", "error_message": "Invalid Token"}
+        else:
+            answer = PAN_OK
+        return httpx.Response(200, text=_json.dumps(kra.encrypt(AES_KEY, _json.dumps(answer))))
+
+    monkeypatch.setattr(httpx, "post", post)
+    assert dict(kra.fetch_from_cvl("HQAPS3584N"))["Name"] == "SINGH SAURAV SANJAY"
+    assert calls == [("GetPanStatus", "OLD"), ("GetToken", None), ("GetPanStatus", "NEW")]
+    assert kra.store.get_value(kra.TOKEN_VALUE)["token"] == "NEW"
 
 
 def test_cvl_errors_are_explained_and_nothing_is_saved(crm, cvl_env, monkeypatch):

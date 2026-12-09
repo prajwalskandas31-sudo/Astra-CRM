@@ -307,7 +307,12 @@ export const ClientInformationModal = ({
         const res = await lookupKraName(pan, lead?.id);
         if (cancelled) return;
         if (res.unavailable !== undefined) {
-          setKraNote(res.unavailable ? 'CVL KRA is not connected yet: enter the Client Name exactly as on the PAN card.' : '');
+          // The server's reason (not set up, CVL busy until a time, CVL's own refusal), not a guess
+          const reason = res.unavailable || '';
+          setKraNote(!reason ? ''
+            : /not set up|not on the server|not connected/i.test(reason) ? 'CVL KRA is not connected yet: enter the Client Name exactly as on the PAN card.'
+            : /enter the client name/i.test(reason) ? reason
+            : `${reason} Enter the Client Name exactly as on the PAN card.`);
         } else if (res.name) {
           setFormData(prev => ({ ...prev, clientName: res.name }));
           setKraNote(`Client Name filled in from the CVL KRA record${res.kycStatus ? ` (${res.kycStatus})` : ''}.`);
