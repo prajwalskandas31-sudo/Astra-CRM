@@ -159,3 +159,10 @@ def test_spread_out_guessing_meets_an_account_wide_limit_but_the_known_address_s
         crm.login(ADMIN, "wrong-password", ip=f"198.18.{i // 4}.{i % 4}")
     assert crm.login(ADMIN, ip="198.19.0.1").status_code == 429   # a new address is stopped
     assert crm.login(ADMIN, ip=home).status_code == 200           # the real user still signs in
+
+
+def test_a_phone_added_later_must_not_belong_to_another_lead(crm, tok):
+    crm.store.put("leads", "ab-nophone", {"id": "ab-nophone", "assignedToId": "usr-3", "assignedToName": "AJAY"})
+    lead = crm.store.get("leads", "ab-nophone")
+    assert not saved(push(crm, tok["exec"], "leads", [{**lead, "phone": "9123400002"}]), "leads", "ab-nophone")
+    assert saved(push(crm, tok["exec"], "leads", [{**lead, "phone": "9123477777"}]), "leads", "ab-nophone")

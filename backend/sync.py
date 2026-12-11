@@ -593,6 +593,10 @@ def _lead_check(user: dict, old: Optional[dict], new: Optional[dict]) -> Optiona
         # PAN lookup relies on it, so it is held here too
         if _digits10(old.get("phone")) and _digits10(new.get("phone")) != _digits10(old.get("phone")):
             return "The lead's phone number cannot be changed; ask the Super Admin."
+        phone = _digits10(new.get("phone"))
+        if phone and not _digits10(old.get("phone")) and any(
+                doc.get("id") != new.get("id") for doc in store.find_by_key("leads", "phone", phone)):
+            return "A lead with this phone number already exists."
         return None
     phone = _digits10(new.get("phone"))
     if phone and any(doc.get("id") != new.get("id") for doc in store.find_by_key("leads", "phone", phone)):
