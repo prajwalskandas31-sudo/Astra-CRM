@@ -208,7 +208,13 @@ export const LeadUploadModule = () => {
     const failed = [];
 
     // Normalize phone helper for comparison
-    const normPhone = (p) => p.replace(/[^0-9]/g, '');
+    const normPhone = (p) => String(p ?? '').replace(/[^0-9]/g, '');
+
+    // Every known number, cleaned once. Checking each row against the whole lead / master lists froze the page
+    // on big files (rows x tens of thousands of leads); a Set lookup per row keeps it instant.
+    const masterPhones = new Set(masterRecords.map(m => normPhone(m.phone)));
+    const leadPhones = new Set(leads.map(l => normPhone(l.phone)));
+    const filePhones = new Set();
 
     // Determine active source file name from bulk upload block
     const activeBulkFileName = excelFileName || csvFileName || `Bulk_Upload_${new Date().toISOString().split('T')[0]}.csv`;
@@ -236,17 +242,19 @@ export const LeadUploadModule = () => {
 
       // Duplicate check against central Master Data database & current leads
       const cleanP = normPhone(phone);
-      const isDupInMaster = masterRecords.some(m => normPhone(m.phone) === cleanP);
-      const isDupInLeads = leads.some(l => normPhone(l.phone) === cleanP);
+      const isDupInMaster = masterPhones.has(cleanP);
+      const isDupInLeads = leadPhones.has(cleanP);
+      const isDupInFile = filePhones.has(cleanP);
 
-      if (isDupInMaster || isDupInLeads) {
+      if (isDupInMaster || isDupInLeads || isDupInFile) {
         duplicates.push({
           contactPerson: name,
           phone: phone,
           language: lang,
-          reason: isDupInMaster ? 'Matched Master Data Record' : 'Matched Existing Lead'
+          reason: isDupInMaster ? 'Matched Master Data Record' : isDupInLeads ? 'Matched Existing Lead' : 'Repeated in This File'
         });
       } else {
+        filePhones.add(cleanP);
         successful.push({
           contactPerson: name,
           phone: phone,
