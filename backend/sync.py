@@ -211,7 +211,8 @@ def _sale_check(user: dict, old: Optional[dict], new: Optional[dict]) -> Optiona
     if user["role"] == "Super Admin":
         return None
     if new is not None:
-        error = _sale_amount_error(old, new) or (_sale_lead_error(user, new) if old is None else None)
+        moved = old is None or new.get("leadId") != old.get("leadId")
+        error = _sale_amount_error(old, new) or (_sale_lead_error(user, new) if moved else None)
         if error:
             return error
     if _has_approved_old_client_review((old or new or {}).get("id")):
@@ -585,8 +586,14 @@ def _lead_check(user: dict, old: Optional[dict], new: Optional[dict]) -> Optiona
     """The Post-Call Action lock, and for a lead a non-admin CREATES: no phone number already on another lead,
     and at most DAILY_LIMITS["leads"] a day (bulk uploads are the Super Admin's)."""
     error = client_lock.lead_disposition_error(user, old, new)
-    if error or old is not None or new is None or is_admin(user):
+    if error or new is None or is_admin(user):
         return error
+    if old is not None:
+        # Phone Number 1 comes from the upload and "cannot be edited" (the Client Information page); the Old Client
+        # PAN lookup relies on it, so it is held here too
+        if _digits10(old.get("phone")) and _digits10(new.get("phone")) != _digits10(old.get("phone")):
+            return "The lead's phone number cannot be changed; ask the Super Admin."
+        return None
     phone = _digits10(new.get("phone"))
     if phone and any(doc.get("id") != new.get("id") for doc in store.find_by_key("leads", "phone", phone)):
         return "A lead with this phone number already exists."
@@ -982,7 +989,8 @@ def pan_details(pan: str = Query(..., max_length=20), leadId: str = Query("", ma
         raise HTTPException(status_code=429, detail=f"Too many PAN lookups: at most {PAN_LOOKUP_LIMIT} an hour. Try again later.")
     _pan_log.info("PAN details lookup by %s for lead %s (PAN ending %s)", current_user["id"], leadId, pan[-4:])
     viewer = _Viewer(current_user)
-    lead_phones = {_digits10(v) for k, v in lead.items() if isinstance(v, (str, int)) and ("phone" in k.lower() or "mobile" in k.lower())} - {""}
+    # Only the lead's own Phone Number 1 (set by the upload; a non-admin cannot change it)
+    lead_phones = {_digits10(lead.get("phone"))} - {""}
     found = []
     for rank, (collection, _label) in enumerate(PAN_SOURCES):
         for doc in store.find_by_key(collection, "pan", pan):

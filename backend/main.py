@@ -411,6 +411,19 @@ def _ensure_unique_identity(exclude: Optional[dict] = None, name=None, email=Non
         if employee_id is not None and (u.get("employeeId") or "").lower() == employee_id.strip().lower():
             raise HTTPException(status_code=400, detail="A user with this employee ID already exists.")
 
+ACCOUNT_WIDE_FAILURES = 50                 # failed sign-ins on one account in 15 minutes, from any address
+KNOWN_LOGIN_ADDRESSES = "login_known_addresses"   # "<userId>|ip:<address>" that signed in successfully
+
+
+def auth_recent_failures(key: str) -> list:
+    from time import time as _t
+    try:
+        from backend import auth as _auth
+    except ImportError:
+        import auth as _auth
+    return _auth._recent(key, _t())
+
+
 @app.post("/api/auth/login")
 def login(req: LoginRequest, request: Request):
     ip_key = f"ip:{request.headers.get('x-real-ip') or (request.client.host if request.client else 'unknown')}"
@@ -421,15 +434,22 @@ def login(req: LoginRequest, request: Request):
     account = f"acct:{user['id']}" if user else f"acct:unknown:{_normalize_identifier(req.email)}"
     account_key = f"{account}|{ip_key}"
     check_not_locked(ip_key, account_key)
+    # Guessing spread over many addresses: after ACCOUNT_WIDE_FAILURES for one account, only addresses that have
+    # signed in to it successfully before may keep trying (the real user's own office / home stays open)
+    known_key = f"{user['id']}|{ip_key}" if user else ""
+    if (len(auth_recent_failures(account)) >= ACCOUNT_WIDE_FAILURES
+            and not (known_key and store.get(KNOWN_LOGIN_ADDRESSES, known_key))):
+        raise HTTPException(status_code=429, detail="Too many failed attempts. Try again in 15 minutes.")
 
     if not user or not verify_password(req.password, user.get("passwordHash")):
-        record_failure(ip_key, account_key)
+        record_failure(ip_key, account_key, account)
         raise HTTPException(status_code=401, detail="Invalid credentials. Check your username/email/mobile and password.")
 
     if user["status"] != "Active":
         raise HTTPException(status_code=403, detail="Account is disabled/inactive. Contact Super Admin.")
 
     clear_failures(account_key)
+    store.put(KNOWN_LOGIN_ADDRESSES, known_key, {"id": known_key, "at": datetime.utcnow().isoformat()})
     token = create_access_token(user)
     return {
         "access_token": token,

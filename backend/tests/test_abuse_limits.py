@@ -135,3 +135,27 @@ def test_telegram_alert_only_for_own_teams_sale(crm, tok, monkeypatch):
     res = crm.client.post("/api/client-info/telegram", headers=bearer(tok["exec"]),
                           json={"saleId": "ab-their-sale", "details": {}, "attachmentNames": []})
     assert res.status_code == 403
+
+
+def test_executive_cannot_change_a_leads_phone(crm, tok):
+    own = crm.store.get("leads", "ab-own")
+    res = push(crm, tok["exec"], "leads", [{**own, "phone": "9123400002"}])
+    assert not saved(res, "leads", "ab-own")
+    # The same number written differently is no change
+    assert saved(push(crm, tok["exec"], "leads", [{**own, "phone": "+91 91234 00001"}]), "leads", "ab-own")
+
+
+def test_sale_cannot_be_moved_onto_another_teams_lead(crm, tok):
+    sale = crm.store.get("sales", "ab-sale")
+    res = push(crm, tok["exec"], "sales", [{**sale, "leadId": "ab-other"}])
+    assert not saved(res, "sales", "ab-sale")
+
+
+def test_spread_out_guessing_meets_an_account_wide_limit_but_the_known_address_stays_open(crm):
+    import backend.main as main
+    home = "192.0.2.77"
+    assert crm.login(ADMIN, ip=home).status_code == 200      # the Admin's usual address
+    for i in range(main.ACCOUNT_WIDE_FAILURES):
+        crm.login(ADMIN, "wrong-password", ip=f"198.18.{i // 4}.{i % 4}")
+    assert crm.login(ADMIN, ip="198.19.0.1").status_code == 429   # a new address is stopped
+    assert crm.login(ADMIN, ip=home).status_code == 200           # the real user still signs in
