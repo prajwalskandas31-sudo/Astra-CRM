@@ -439,6 +439,8 @@ export const LeadUploadModule = () => {
 
   // Instant PDF / Printable Report Export Handler
   const handleDownloadPDFReport = () => {
+    // Everything that comes from stored data is escaped: this HTML runs in a window of the CRM's own origin
+    const esc = (value) => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
     const printWindow = window.open('', '_blank');
     const today = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
 
@@ -488,7 +490,7 @@ export const LeadUploadModule = () => {
             <tbody>
               ${languageBreakdown.map(l => `
                 <tr>
-                  <td><strong>${l.language}</strong></td>
+                  <td><strong>${esc(l.language)}</strong></td>
                   <td><span class="badge">${l.unassignedCount} Leads</span></td>
                   <td>${l.totalCount}</td>
                   <td>${leads.length > 0 ? ((l.totalCount / leads.length) * 100).toFixed(1) + '%' : '0%'}</td>
@@ -514,8 +516,8 @@ export const LeadUploadModule = () => {
             <tbody>
               ${userPerformanceList.map(u => `
                 <tr>
-                  <td><strong>${u.user.name}</strong></td>
-                  <td>${u.user.role}</td>
+                  <td><strong>${esc(u.user.name)}</strong></td>
+                  <td>${esc(u.user.role)}</td>
                   <td><span class="badge" style="background: #dbeafe; color: #1d4ed8;">${u.newLeadCount} New Leads</span></td>
                   <td>${u.totalLeadCount}</td>
                   <td>${leads.length > 0 ? ((u.totalLeadCount / leads.length) * 100).toFixed(1) + '%' : '0%'}</td>
