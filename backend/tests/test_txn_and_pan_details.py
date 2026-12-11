@@ -13,9 +13,10 @@ def tok(crm):
     tokens = {"sa": crm.token(SA), "exec": crm.token(EXEC)}
     res = crm.client.post("/api/sync", headers=bearer(tokens["sa"]), json={"collections": {
         "leads": {"upserts": [
-            {"id": "tx-own", "assignedToId": "usr-3", "assigned_user_id": "usr-3", "history": []},
+            {"id": "tx-own", "assignedToId": "usr-3", "assigned_user_id": "usr-3", "history": [], "phone": "+91 90000 00001"},
+            {"id": "tx-stranger", "assignedToId": "usr-3", "assigned_user_id": "usr-3", "history": [], "phone": "9111111111"},
             {"id": "tx-lead-1", "assignedToId": "usr-6", "assigned_user_id": "usr-6", "history": [],
-             "clientInfo": {"panNumber": "EEEPL5555E", "transactionNumbers": ["utr 0001"], "clientName": "Old Name",
+             "phone": "9000000001", "clientInfo": {"panNumber": "EEEPL5555E", "transactionNumbers": ["utr 0001"], "clientName": "Old Name",
                             "email": "old@example.com", "clientState": "Kerala", "updatedAt": "2026-01-01"}},
         ]},
         "sales": {"upserts": [
@@ -84,6 +85,11 @@ def test_old_client_pan_fills_identity_and_contact_from_the_newest_record(crm, t
     assert set(d) <= {"clientCategory", "clientPrefix", "clientName", "firmName", "gstin", "email", "phone2", "clientState", "gstCertificateFile"}
 
 
+def test_another_teams_client_is_not_shown_through_an_unrelated_lead(crm, tok):
+    # A lead the Executive made for themself, with someone else's phone: another team's client stays private
+    assert details(crm, tok["exec"], "EEEPL5555E", lead_id="tx-stranger").json() == {"found": False}
+
+
 def test_unknown_pan_and_bad_pan(crm, tok):
     assert details(crm, tok["exec"], "ZZZPL0000Z").json() == {"found": False}
     assert details(crm, tok["exec"], "NOTAPAN").status_code == 400
@@ -119,7 +125,7 @@ def test_non_individual_old_client_gets_its_firm_gstin_and_certificate(crm, tok)
         "id": "ni-sale", "leadId": "ni-lead", "submittedByUserId": "usr-6", "panNumber": "FIRMP1234F", "status": "E-Signed & Converted",
         "date": "2026-11-01", "fullClientInfo": {"panNumber": "FIRMP1234F", "clientCategory": "Non-Individual", "clientName": "Ravi",
                                                  "firmName": "Apex Securities Pvt Ltd", "gstin": "29ABCDE1234F1Z5",
-                                                 "gstCertificateFile": CERT, "email": "apex@example.com"}})
+                                                 "gstCertificateFile": CERT, "email": "apex@example.com", "phone1": "9000000001"}})
     d = details(crm, tok["exec"], "FIRMP1234F").json()["details"]
     assert d["clientCategory"] == "Non-Individual" and d["firmName"] == "Apex Securities Pvt Ltd"
     assert d["gstin"] == "29ABCDE1234F1Z5"
@@ -133,11 +139,11 @@ def test_non_individual_old_client_gets_its_firm_gstin_and_certificate(crm, tok)
 def test_an_individuals_placeholder_firm_name_is_never_filled_in(crm, tok):
     # Older Paid block entries carry the lead's placeholder "<name> Co." as a firm name
     crm.store.put("paidClients", "ind-paid", {"id": "ind-paid", "panNumber": "INDVP1234I", "clientName": "Chiranjeevi",
-                                              "firmName": "Chiranjeevi Co.", "createdAt": "2026-11-02"})
+                                              "firmName": "Chiranjeevi Co.", "createdAt": "2026-11-02", "phone": "9000000001"})
     crm.store.put("sales", "ind-sale", {"id": "ind-sale", "leadId": "ind-lead", "submittedByUserId": "usr-6", "panNumber": "INDVP1234I",
                                         "status": "E-Signed & Converted", "date": "2026-11-01",
                                         "fullClientInfo": {"panNumber": "INDVP1234I", "clientCategory": "Individual",
-                                                           "clientName": "Chiranjeevi", "firmName": "Chiranjeevi Co."}})
+                                                           "clientName": "Chiranjeevi", "firmName": "Chiranjeevi Co.", "phone1": "9000000001"}})
     d = details(crm, tok["exec"], "INDVP1234I").json()["details"]
     assert d["clientName"] == "Chiranjeevi" and d["clientCategory"] == "Individual"
     assert "firmName" not in d and "gstin" not in d and "gstCertificateFile" not in d

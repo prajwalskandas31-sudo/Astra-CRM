@@ -140,10 +140,81 @@ def _has_approved_old_client_review(sale_id: Optional[str]) -> bool:
                for r in store.all(OLD_CLIENT_REVIEWS))
 
 
+# ==========================================
+# Abuse limits for non-admin users (all only look at NEW or CHANGED values, never at what is already stored)
+# ==========================================
+DAILY_QUOTAS = "dailyCreateCounts"   # kv: {"<kind>:<userId>": {"day": YYYY-MM-DD, "n": count}}
+DAILY_LIMITS = {"leads": 500, "notifications": 300, "panChecks": 1000}
+NOTIFICATION_TEXT_MAX = {"title": 300, "message": 3000}
+NOTIFICATION_MAX_CHARS = 20_000
+SALE_AMOUNT_MAX = 100_000_000   # 10 crore
+SALE_AMOUNT_FIELDS = ("grossSales", "netSales")
+CALL_COUNT_MAX = 5000           # calls a person can log in one day
+
+
+def _today_ist() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 5.5 * 3600))
+
+
+def take_daily_quota(kind: str, user_id: str) -> bool:
+    """Count one more `kind` for this user today; False (nothing counted) once the day's limit is reached."""
+    today, key = _today_ist(), f"{kind}:{user_id}"
+    with store.update_value(DAILY_QUOTAS, {}) as box:
+        counts = {k: v for k, v in (box[0] or {}).items() if isinstance(v, dict) and v.get("day") == today}
+        n = counts.get(key, {}).get("n", 0)
+        if n >= DAILY_LIMITS[kind]:
+            box[0] = counts
+            return False
+        counts[key] = {"day": today, "n": n + 1}
+        box[0] = counts
+    return True
+
+
+def _digits10(value) -> str:
+    digits = re.sub(r"\D", "", str(value or ""))
+    return digits[-10:] if len(digits) >= 10 else ""
+
+
+def _sale_amount_error(old: Optional[dict], new: dict) -> Optional[str]:
+    """Gross / Net Sales must be a number from 0 to 10 crore. Only a figure that changes is checked."""
+    for holder in (None, "clientInfo", "fullClientInfo"):
+        new_src = new.get(holder) if holder else new
+        old_src = ((old or {}).get(holder) if holder else old) or {}
+        if not isinstance(new_src, dict):
+            continue
+        for field in SALE_AMOUNT_FIELDS:
+            value = new_src.get(field)
+            if value in (None, "") or (isinstance(old_src, dict) and old_src.get(field) == value):
+                continue
+            try:
+                number = float(str(value).replace(",", "").replace("₹", "").strip())
+            except ValueError:
+                return f"{field} must be a number."
+            if isinstance(value, bool) or number != number or not (0 <= number <= SALE_AMOUNT_MAX):
+                return f"{field} must be between 0 and 10,00,00,000."
+    return None
+
+
+def _sale_lead_error(user: dict, sale: dict) -> Optional[str]:
+    """A new sale must be on a lead of the submitter's own team (not on another Executive's client)."""
+    lead_id = sale.get("leadId")
+    lead = store.get("leads", lead_id) if isinstance(lead_id, str) and lead_id else None
+    if lead is None or is_admin(user) or explicitly_granted(user, "sale-approvals"):
+        return None
+    if _lead_owner(lead) not in team_ids(user):
+        return "This lead belongs to someone outside your team; a sale can only be submitted on your own lead."
+    return None
+
+
 def _sale_check(user: dict, old: Optional[dict], new: Optional[dict]) -> Optional[str]:
     # Review, approval and e-sign are Super Admin actions (the Leegality endpoints are Super Admin only)
     if user["role"] == "Super Admin":
         return None
+    if new is not None:
+        moved = old is None or new.get("leadId") != old.get("leadId")
+        error = _sale_amount_error(old, new) or (_sale_lead_error(user, new) if moved else None)
+        if error:
+            return error
     if _has_approved_old_client_review((old or new or {}).get("id")):
         return "This sale's Old Client approval is final; only a Super Admin can change it."
     if new is None:
@@ -366,6 +437,13 @@ def _notification_check(user: dict, old: Optional[dict], new: Optional[dict]) ->
     if old is None:
         if new.get("createdByUserId") not in (None, user["id"]):
             return "Notifications are posted as yourself."
+        for field, limit in NOTIFICATION_TEXT_MAX.items():
+            if len(str(new.get(field) or "")) > limit:
+                return f"A notification {field} can be at most {limit} characters."
+        if len(json.dumps(new)) > NOTIFICATION_MAX_CHARS:
+            return "This notification is too large."
+        if not take_daily_quota("notifications", user["id"]):
+            return f"At most {DAILY_LIMITS['notifications']} notifications a day can be posted."
         new["createdByUserId"] = user["id"]
         return None
     mine = old.get("createdByUserId") == user["id"] or old.get("targetUserId") == user["id"]
@@ -429,6 +507,8 @@ def _call_stats_check(user: dict, old: Optional[dict], new: Optional[dict]) -> O
     values = [new.get("total"), *counts.values()] if isinstance(counts, dict) else [None]
     if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in values):
         return "Call counts must be whole numbers."
+    if not is_admin(user) and new != old and any(v > CALL_COUNT_MAX for v in values):
+        return f"A day's call count cannot be more than {CALL_COUNT_MAX}."
     return None
 
 
@@ -482,16 +562,60 @@ def _login_disclaimer_check(user: dict, old: Optional[dict], new: Optional[dict]
     return None
 
 
+LEAD_FEATURES = ("lead-reassignment", "lead-summary")
+
+
+def _lead_request_check(user: dict, old: Optional[dict], new: Optional[dict]) -> Optional[str]:
+    """A request for more leads: a sensible quantity and note (checked when they change)."""
+    if new is None or is_admin(user):
+        return None
+    if new.get("quantity") != (old or {}).get("quantity"):
+        try:
+            quantity = float(str(new.get("quantity")).strip())
+        except ValueError:
+            return "Quantity must be a number."
+        if not (1 <= quantity <= 10000):
+            return "Quantity must be between 1 and 10,000."
+    for field, limit in (("note", 1000), ("language", 50)):
+        if new.get(field) != (old or {}).get(field) and len(str(new.get(field) or "")) > limit:
+            return f"{field} can be at most {limit} characters."
+    return None
+
+
+def _lead_check(user: dict, old: Optional[dict], new: Optional[dict]) -> Optional[str]:
+    """The Post-Call Action lock, and for a lead a non-admin CREATES: no phone number already on another lead,
+    and at most DAILY_LIMITS["leads"] a day (bulk uploads are the Super Admin's)."""
+    error = client_lock.lead_disposition_error(user, old, new)
+    if error or new is None or is_admin(user):
+        return error
+    if old is not None:
+        # Phone Number 1 comes from the upload and "cannot be edited" (the Client Information page); the Old Client
+        # PAN lookup relies on it, so it is held here too
+        if _digits10(old.get("phone")) and _digits10(new.get("phone")) != _digits10(old.get("phone")):
+            return "The lead's phone number cannot be changed; ask the Super Admin."
+        phone = _digits10(new.get("phone"))
+        if phone and not _digits10(old.get("phone")) and any(
+                doc.get("id") != new.get("id") for doc in store.find_by_key("leads", "phone", phone)):
+            return "A lead with this phone number already exists."
+        return None
+    phone = _digits10(new.get("phone"))
+    if phone and any(doc.get("id") != new.get("id") for doc in store.find_by_key("leads", "phone", phone)):
+        return "A lead with this phone number already exists."
+    if not explicitly_granted(user, *LEAD_FEATURES) and not take_daily_quota("leads", user["id"]):
+        return f"At most {DAILY_LIMITS['leads']} leads a day can be added; ask the Super Admin for a bulk upload."
+    return None
+
+
 POLICIES: Dict[str, Policy] = {
     "leads": Policy(read=SCOPED, write=SCOPED, owner=_lead_owner, delete_min_rank=role_rank("Team Leader"),
-                    check=client_lock.lead_disposition_error,
+                    check=_lead_check,
                     features=("lead-reassignment", "lead-summary")),
     "sales": Policy(read=SCOPED, write=SCOPED, check=_sale_check, on_write=sale_review.on_sale_write,
                     owner=lambda s: s.get("submittedByUserId") or s.get("employeeId"), features=("sale-approvals",)),
     "assignmentInstances": Policy(read=SCOPED, write=SCOPED, delete_min_rank=role_rank("Team Leader"),
                                   owner=lambda i: i.get("assignedToId") or i.get("assigned_user_id"),
                                   features=("lead-reassignment", "lead-upload-bulk", "lead-upload-reports")),
-    "leadRequests": Policy(read=SCOPED, write=SCOPED, owner=lambda r: r.get("requestedByUserId")),
+    "leadRequests": Policy(read=SCOPED, write=SCOPED, owner=lambda r: r.get("requestedByUserId"), check=_lead_request_check),
     "notifications": Policy(read=EVERYONE, write=EVERYONE, visible=_notification_visible, check=_notification_check),
     "userShortcutSettings": Policy(read=SCOPED, write=SCOPED, owner=lambda s: s.get("userId")),
     "masterRecords": Policy(read=ADMIN, write=ADMIN, features=("lead-upload-bulk", "lead-upload-reports")),
@@ -759,6 +883,12 @@ def _txns_of(doc: dict) -> set:
 # Every PAN and transaction number a record holds is indexed, so the checks below are index lookups,
 # not a scan of each record's JSON
 for _collection, _label in PAN_SOURCES:
+    if _collection == "leads":
+        # Leads also index their phone (last 10 digits), for the duplicate check on new leads
+        store.register_keys(_collection, "pan-txn-phone-v1",
+                            lambda doc: [("pan", p) for p in _pans_of(doc)] + [("txn", t) for t in _txns_of(doc)]
+                            + ([("phone", _digits10(doc.get("phone")))] if _digits10(doc.get("phone")) else []))
+        continue
     store.register_keys(_collection, "pan-txn-v1",
                         lambda doc: [("pan", p) for p in _pans_of(doc)] + [("txn", t) for t in _txns_of(doc)])
 
@@ -780,6 +910,8 @@ def pan_check(pan: str = Query(..., max_length=20), leadId: str = Query("", max_
     pan = pan.replace(" ", "").upper()
     if not PAN_PATTERN.fullmatch(pan):
         raise HTTPException(status_code=400, detail="Enter a valid 10-character PAN (e.g. ABCDE1234F).")
+    if not is_admin(current_user) and not take_daily_quota("panChecks", current_user["id"]):
+        raise HTTPException(status_code=429, detail="Too many PAN checks today. Try again tomorrow or ask the Super Admin.")
     for collection, label in PAN_SOURCES:
         for doc in store.find_by_key(collection, "pan", pan):
             own = doc.get("id") if collection == "leads" else doc.get("leadId")
@@ -861,6 +993,8 @@ def pan_details(pan: str = Query(..., max_length=20), leadId: str = Query("", ma
         raise HTTPException(status_code=429, detail=f"Too many PAN lookups: at most {PAN_LOOKUP_LIMIT} an hour. Try again later.")
     _pan_log.info("PAN details lookup by %s for lead %s (PAN ending %s)", current_user["id"], leadId, pan[-4:])
     viewer = _Viewer(current_user)
+    # Only the lead's own Phone Number 1 (set by the upload; a non-admin cannot change it)
+    lead_phones = {_digits10(lead.get("phone"))} - {""}
     found = []
     for rank, (collection, _label) in enumerate(PAN_SOURCES):
         for doc in store.find_by_key(collection, "pan", pan):
@@ -868,6 +1002,14 @@ def pan_details(pan: str = Query(..., max_length=20), leadId: str = Query("", ma
                 continue
             merged = {**doc, **(doc.get("clientInfo") if isinstance(doc.get("clientInfo"), dict) else {}),
                       **(doc.get("fullClientInfo") if isinstance(doc.get("fullClientInfo"), dict) else {})}
+            # Another team's client: their details only when this lead is the same person (same phone number),
+            # so a self-made lead cannot be used to read any client's email and phone by PAN
+            policy_ = POLICIES.get(collection)
+            if not (policy_ and viewer.can_read(policy_, policy_.owner(doc) if policy_.owner else None, doc)):
+                doc_phones = {_digits10(v) for k, v in merged.items()
+                              if isinstance(v, (str, int)) and ("phone" in k.lower() or "mobile" in k.lower())} - {""}
+                if not (lead_phones & doc_phones):
+                    continue
             if not merged.get("clientName"):
                 merged["clientName"] = merged.get("contactPerson") or ""
             # Firm Name / GSTIN / GST certificate belong to a Non-Individual record only: Individual records and the

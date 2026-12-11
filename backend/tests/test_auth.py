@@ -45,12 +45,21 @@ def test_letters_mixed_with_digits_are_not_a_mobile(crm):
 
 
 def test_account_lockout_shared_across_identifier_spellings(crm):
+    ip = "198.51.100.20"
     variants = ["9741238901", "+9741238901", "97412-38901", "97412 38901", "(97412)38901", "priya.tl@company.com"]
-    codes = [crm.login(v, "wrong-password").status_code for v in variants]
+    codes = [crm.login(v, "wrong-password", ip=ip).status_code for v in variants]
     assert codes[:5] == [401] * 5
     assert codes[5] == 429
-    # Even the right password is refused while locked.
-    assert crm.login("priya.tl@company.com").status_code == 429
+    # Even the right password is refused from that address while locked.
+    assert crm.login("priya.tl@company.com", ip=ip).status_code == 429
+
+
+def test_wrong_passwords_elsewhere_never_lock_the_real_user_out(crm):
+    # An attacker guessing the Super Admin's password from their own machines (EMP-001, email, ...)
+    for i in range(12):
+        crm.login("EMP-001", "wrong-password", ip=f"203.0.113.{i // 5}")
+    # The Super Admin signing in from their own computer is not locked out, and no reset is needed
+    assert crm.login(SA, ip="192.0.2.50").status_code == 200
 
 
 def test_per_ip_limit_is_looser_than_per_account(crm):

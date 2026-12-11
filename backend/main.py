@@ -7,7 +7,7 @@ from typing import List, Optional
 from fastapi import FastAPI, Depends, HTTPException, Request, status, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 
 try:
     from backend import store
@@ -391,8 +391,14 @@ def _find_login_user(identifier: str):
     # An identifier that matches more than one account is refused rather than guessed.
     return matches[0] if len(matches) == 1 else None
 
+USER_NAME_MAX = 100
+
+
 def _ensure_unique_identity(exclude: Optional[dict] = None, name=None, email=None, mobile=None, employee_id=None):
     """Names (used for lead ownership), emails, mobiles and employee IDs (used to sign in) must be unique."""
+    # Names are printed into reports and documents: no HTML markup, and a sensible length
+    if name is not None and (re.search(r"[<>]", name) or not name.strip() or len(name) > USER_NAME_MAX):
+        raise HTTPException(status_code=400, detail=f"Name must be 1-{USER_NAME_MAX} characters, without < or >.")
     for u in store.all("users"):
         if exclude is not None and u["id"] == exclude["id"]:
             continue
@@ -405,22 +411,45 @@ def _ensure_unique_identity(exclude: Optional[dict] = None, name=None, email=Non
         if employee_id is not None and (u.get("employeeId") or "").lower() == employee_id.strip().lower():
             raise HTTPException(status_code=400, detail="A user with this employee ID already exists.")
 
+ACCOUNT_WIDE_FAILURES = 50                 # failed sign-ins on one account in 15 minutes, from any address
+KNOWN_LOGIN_ADDRESSES = "login_known_addresses"   # "<userId>|ip:<address>" that signed in successfully
+
+
+def auth_recent_failures(key: str) -> list:
+    from time import time as _t
+    try:
+        from backend import auth as _auth
+    except ImportError:
+        import auth as _auth
+    return _auth._recent(key, _t())
+
+
 @app.post("/api/auth/login")
 def login(req: LoginRequest, request: Request):
     ip_key = f"ip:{request.headers.get('x-real-ip') or (request.client.host if request.client else 'unknown')}"
     user = _find_login_user(req.email)
-    # Lock by account, not by spelling: every identifier for the same user shares one counter.
-    account_key = f"acct:{user['id']}" if user else f"acct:unknown:{_normalize_identifier(req.email)}"
+    # Lock by account, not by spelling: every identifier for the same user shares one counter. The counter is per
+    # account AND address, so wrong passwords typed elsewhere can never lock the real user out of their own
+    # sign-in (no password reset is needed or offered); guessing from many addresses still meets the per-IP limit.
+    account = f"acct:{user['id']}" if user else f"acct:unknown:{_normalize_identifier(req.email)}"
+    account_key = f"{account}|{ip_key}"
     check_not_locked(ip_key, account_key)
+    # Guessing spread over many addresses: after ACCOUNT_WIDE_FAILURES for one account, only addresses that have
+    # signed in to it successfully before may keep trying (the real user's own office / home stays open)
+    known_key = f"{user['id']}|{ip_key}" if user else ""
+    if (len(auth_recent_failures(account)) >= ACCOUNT_WIDE_FAILURES
+            and not (known_key and store.get(KNOWN_LOGIN_ADDRESSES, known_key))):
+        raise HTTPException(status_code=429, detail="Too many failed attempts. Try again in 15 minutes.")
 
     if not user or not verify_password(req.password, user.get("passwordHash")):
-        record_failure(ip_key, account_key)
+        record_failure(ip_key, account_key, account)
         raise HTTPException(status_code=401, detail="Invalid credentials. Check your username/email/mobile and password.")
 
     if user["status"] != "Active":
         raise HTTPException(status_code=403, detail="Account is disabled/inactive. Contact Super Admin.")
 
     clear_failures(account_key)
+    store.put(KNOWN_LOGIN_ADDRESSES, known_key, {"id": known_key, "at": datetime.utcnow().isoformat()})
     token = create_access_token(user)
     return {
         "access_token": token,
@@ -854,6 +883,12 @@ def update_lead_disposition(lead_id: str, req: LeadDispositionUpdate, current_us
     lead = store.get("leads", lead_id)
     if not lead or not _lead_visible_to(lead, current_user):
         raise HTTPException(status_code=404, detail="Lead not found")
+    # Same rules as a change saved through /api/sync: sizes, and the Under Review lock
+    if not req.dispositionName.strip() or len(req.dispositionName) > 100 or len(req.callNotes or "") > 5000:
+        raise HTTPException(status_code=400, detail="Disposition must be 1-100 characters and notes at most 5,000.")
+    locked = sync.client_lock.lead_disposition_error(current_user, lead, {**lead, "disposition": req.dispositionName})
+    if locked:
+        raise HTTPException(status_code=403, detail=locked)
 
     now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M")
     notes_str = f" (Notes: '{req.callNotes}')" if req.callNotes else ""
@@ -1061,9 +1096,9 @@ def delete_custom_role(role_id: str, current_user: dict = Depends(require_roles(
 
 # Block 4: Lead Summary & Super Admin Operations Schemas & Routes
 class LeadRequestCreate(BaseModel):
-    language: str
-    quantity: int
-    note: Optional[str] = ""
+    language: str = Field(..., min_length=1, max_length=50)
+    quantity: int = Field(..., ge=1, le=10000)
+    note: Optional[str] = Field("", max_length=1000)
 
 class BatchFileDeleteRequest(BaseModel):
     instanceIds: List[str]

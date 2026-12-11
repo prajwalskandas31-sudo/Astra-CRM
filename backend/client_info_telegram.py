@@ -335,6 +335,14 @@ def _send(cfg: dict, chat_id: str, text: str, link: str, button: str = "🔐 Sta
         raise
 
 
+def _may_alert_for(user: dict, sale: dict) -> bool:
+    try:
+        from backend import sync
+    except ImportError:
+        import sync
+    return sync._Viewer(user).can_read(sync.POLICIES["sales"], sync.POLICIES["sales"].owner(sale), sale)
+
+
 @router.post("/telegram")
 def post_client_info(alert: ClientInfoAlert, current_user: dict = Depends(get_current_user)):
     cfg = settings()
@@ -342,6 +350,11 @@ def post_client_info(alert: ClientInfoAlert, current_user: dict = Depends(get_cu
         raise HTTPException(status_code=503, detail="TELEGRAM_CLIENT_INFO_BOT_TOKEN is not set in backend/.env")
     if not alert.saleId.strip():
         raise HTTPException(status_code=400, detail="saleId is required")
+    # The browser may post this a moment before the sale reaches the server; once it is there, it must be a sale
+    # of the sender's own team (no alerts in someone else's name or for someone else's client)
+    existing = store.get("sales", alert.saleId.strip())
+    if existing is not None and not _may_alert_for(current_user, existing):
+        raise HTTPException(status_code=403, detail="That sale is not one of your team's sales.")
     link = ekyc_link(_crm_base(cfg), alert.saleId.strip())
     text = build_message(alert, current_user.get("name") or current_user.get("email") or "Executive", link)
     try:
