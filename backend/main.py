@@ -14,7 +14,7 @@ try:
     from backend.auth import (create_access_token, get_current_user, require_roles, require_feature, verify_password,
                               set_user_password, validate_password_strength, public_user, is_admin, role_rank,
                               check_not_locked, record_failure, clear_failures,
-                              present_role, is_dev_owner, DEV_SUPER_ADMIN, SECRET_KEY, ALGORITHM)
+                              present_role, is_dev_owner, DEV_SUPER_ADMIN, SECRET_KEY, ALGORITHM, has_feature)
     from backend import entitlement
     from backend.leegality import router as leegality_router
     from backend.signatures import router as signatures_router
@@ -49,7 +49,7 @@ except ImportError:
     from auth import (create_access_token, get_current_user, require_roles, require_feature, verify_password,
                       set_user_password, validate_password_strength, public_user, is_admin, role_rank,
                       check_not_locked, record_failure, clear_failures,
-                      present_role, is_dev_owner, DEV_SUPER_ADMIN, SECRET_KEY, ALGORITHM)
+                      present_role, is_dev_owner, DEV_SUPER_ADMIN, SECRET_KEY, ALGORITHM, has_feature)
     import entitlement
     from leegality import router as leegality_router
     from signatures import router as signatures_router
@@ -177,6 +177,17 @@ def warm_entitlement():
     entitlement.warm()
 
 
+# Build the leads' lookup index (PAN / phone / unassigned pool) at boot when its version changed, so the one-time
+# rebuild happens during the deploy restart and not in the middle of someone's Assign click. Other workers wait for
+# the first one and then find it built.
+@app.on_event("startup")
+def warm_lead_index():
+    try:
+        store.count_by_key("leads", "pool", "*")
+    except Exception as exc:   # never stop the server from starting; the index is built on first use instead
+        print(f"Lead index warm-up skipped: {exc}")
+
+
 # Telegram pollers for Trade Call Broadcasts; off when no bots are configured in backend/.env
 @app.on_event("startup")
 def start_broadcast_pollers():
@@ -296,9 +307,10 @@ class LeadReassignRequest(BaseModel):
     endDate: Optional[str] = None
 
 class LanguageLeadAssignRequest(BaseModel):
-    language: str
+    language: str = Field(..., max_length=50)
     quantity: int
-    targetUserId: str
+    targetUserId: str = Field(..., max_length=100)
+    requestId: Optional[str] = Field(None, max_length=100)   # a lead request this allocation fulfils (removed with it)
 
 class SaleRegister(BaseModel):
     clientName: str
@@ -957,74 +969,94 @@ def reassign_leads(req: LeadReassignRequest, current_user: dict = Depends(requir
 
     return {"message": f"Reassigned {reassigned_count} leads to {target_user['name']}."}
 
+_ALLOCATE_LOCK_KEY = 7_340_004   # one lead allocation at a time across every worker (7_340_001-003 are taken)
+ALLOCATE_MAX = 20_000
+
+
+def _is_unassigned_lead(lead: dict) -> bool:
+    """Same rule as the browser's isUnassignedLead (src/lib/teamScope.js)."""
+    return (bool(lead.get("isUnassigned")) or not lead.get("assignedToId")
+            or lead.get("assignedToId") == "unassigned" or lead.get("assignedToName") == "Unassigned")
+
+
+def _allocate_guard(current_user: dict = Depends(get_current_user)):
+    # Lead Summary and Lead Upload both have the Allocate button
+    if not (has_feature(current_user, "lead-summary", ("Super Admin",))
+            or has_feature(current_user, "lead-upload-bulk", ("Super Admin",))):
+        raise HTTPException(status_code=403, detail="This block is not enabled for your account. Ask the Super Admin to grant it in Feature Access.")
+    return current_user
+
+
 @app.post("/api/leads/assign-by-language")
-def assign_leads_by_language_endpoint(req: LanguageLeadAssignRequest, current_user: dict = Depends(require_feature("lead-upload-bulk", ("Super Admin",)))):
-    if not req.quantity or req.quantity <= 0:
-        raise HTTPException(status_code=400, detail="Quantity Validation: Assign Quantity must be a valid positive integer greater than zero.")
+def assign_leads_by_language_endpoint(req: LanguageLeadAssignRequest, current_user: dict = Depends(_allocate_guard)):
+    """Give N unassigned leads of a language to one user, on the server, in one step.
 
+    The browser waits for this answer, so a click either assigns exactly N leads or shows why not: nothing is
+    left half-done in one browser. Allocations run one at a time (named lock) and the pool is read inside that
+    lock, so two admins clicking together never get the same leads."""
+    qty = req.quantity
+    if not isinstance(qty, int) or qty <= 0:
+        raise HTTPException(status_code=400, detail="Assign Quantity must be a whole number greater than zero.")
+    if qty > ALLOCATE_MAX:
+        raise HTTPException(status_code=400, detail=f"At most {ALLOCATE_MAX:,} leads can be assigned in one go.")
     target_user = _user(req.targetUserId)
-    if not target_user:
-        raise HTTPException(status_code=404, detail="Target user not found in Block 1 Hierarchy")
+    if not target_user or is_dev_owner(target_user):
+        raise HTTPException(status_code=404, detail="That user was not found. Refresh the page and pick the user again.")
+    if (target_user.get("status") or "Active") != "Active":
+        raise HTTPException(status_code=400, detail=f"{target_user['name']} is not active, so leads cannot be assigned to them.")
 
-    lang_key = (req.language or "").strip().lower()
-    matching_unassigned = [
-        l for l in store.all("leads")
-        if (lang_key == "all" or l.get("language", "").strip().lower() == lang_key)
-        and (l.get("isUnassigned") or not l.get("assignedToId") or l.get("assignedToName") == "Unassigned" or l.get("assignedToId") == "unassigned" or not l.get("assigned_user_id"))
-    ]
-
-    available_count = len(matching_unassigned)
-    if available_count == 0:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Quantity Validation: No unassigned leads available in the queue for language '{req.language}'. Allocation prevented."
-        )
-
-    if req.quantity > available_count:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Quantity Validation: Cannot allocate {req.quantity} leads. Requested quantity exceeds total unassigned leads ({available_count}) available for language '{req.language}'. Allocation strictly prevented."
-        )
-
-    leads_to_assign = matching_unassigned[:req.quantity]
-    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M")
+    language = (req.language or "").strip()
+    lang_key = language.lower()
     today_str = datetime.utcnow().strftime("%Y-%m-%d")
-
-    assigned_ids = []
-    for lead in leads_to_assign:
-        lead["disposition"] = lead.get("disposition") or "New Lead"
-        _assign(lead, target_user,
-                f"Allocated to {target_user['name']} ({target_user['role']}) via Language-Based Lead Assignment Engine [{req.language}]. Batch: {len(leads_to_assign)} leads.",
-                now_str)
-        assigned_ids.append(lead["id"])
-
-    # Derive source file name from bulk upload leads
-    distinct_sources = list({lead.get("sourceFileName") or lead.get("sourceFile") or lead.get("batchName") for lead in leads_to_assign if (lead.get("sourceFileName") or lead.get("sourceFile") or lead.get("batchName"))})
-    source_file_name = ", ".join(distinct_sources) if distinct_sources else "Sample_Bulk_Leads.csv"
-
-    inst = {
-        "id": f"inst-{uuid.uuid4().hex[:12]}",
-        "sourceFileName": source_file_name,
-        "sourceFile": source_file_name,
-        "batchName": source_file_name,
-        "fileName": source_file_name,
-        "language": req.language,
-        "quantity": len(leads_to_assign),
-        "assignedToId": target_user["id"],
-        "assigned_user_id": target_user["id"],
-        "assignedToName": target_user["name"],
-        "role": target_user["role"],
-        "date": today_str,
-        "leadIds": assigned_ids
-    }
-    store.put("assignmentInstances", inst["id"], inst)
+    with store.named_lock(_ALLOCATE_LOCK_KEY):
+        # The pool comes from the "unassigned by language" index (oldest lead ids first), not a read of every lead
+        pool_key = "*" if lang_key == "all" else lang_key
+        available = store.count_by_key("leads", "pool", pool_key)
+        if not available:
+            raise HTTPException(status_code=400, detail=f"There are no unassigned {language} leads left to assign.")
+        if qty > available:
+            raise HTTPException(status_code=400, detail=f"Only {available:,} unassigned {language} lead(s) are left; {qty:,} were asked for.")
+        ids = store.ids_by_key("leads", "pool", pool_key, limit=qty)
+        found = store.get_many("leads", ids)
+        chosen = [found[i] for i in ids if i in found and _is_unassigned_lead(found[i])]
+        if len(chosen) != qty:   # the index and the records disagree: never assign a different number than asked
+            raise HTTPException(status_code=409, detail="The lead list changed while assigning. Nothing was assigned; please try again.")
+        note = (f"Allocated to {target_user['name']} ({target_user['role']}) via Language-Based Lead Assignment Engine "
+                f"[{language}]. Batch size: exactly {qty} leads.")
+        for lead in chosen:
+            lead["assignedToId"] = target_user["id"]
+            lead["assigned_user_id"] = target_user["id"]
+            lead["assignedToName"] = target_user["name"]
+            lead["assignedToEmail"] = target_user.get("email") or ""
+            lead["assignedToRole"] = target_user.get("role") or "Executive"
+            lead["isUnassigned"] = False
+            lead["disposition"] = lead.get("disposition") or "New Lead"
+            lead.setdefault("history", []).append({"date": today_str, "text": note})
+        sources = sorted({s for s in (l.get("sourceFileName") or l.get("sourceFile") or l.get("batchName") for l in chosen) if s})
+        source_file_name = ", ".join(sources) if sources else "Sample_Bulk_Leads.csv"
+        inst = {
+            "id": f"inst-{uuid.uuid4().hex[:12]}",
+            "sourceFileName": source_file_name, "sourceFile": source_file_name,
+            "batchName": source_file_name, "fileName": source_file_name,
+            "language": language, "quantity": qty,
+            "assignedToId": target_user["id"], "assigned_user_id": target_user["id"],
+            "assignedToName": target_user["name"], "role": target_user["role"],
+            "date": today_str, "leadIds": [l["id"] for l in chosen],
+            "createdByUserId": current_user["id"],
+        }
+        with store.transaction():   # the leads, the batch record and the request change together or not at all
+            store.put_many("leads", chosen)
+            store.put("assignmentInstances", inst["id"], inst)
+            if req.requestId:
+                store.delete("leadRequests", req.requestId)
 
     return {
         "success": True,
-        "assigned": len(leads_to_assign),
-        "remainingUnassigned": available_count - len(leads_to_assign),
+        "assigned": qty,
+        "remainingUnassigned": available - qty,
         "targetUser": target_user["name"],
-        "instance": inst
+        "instanceId": inst["id"],
+        "leadIds": inst["leadIds"],
     }
 
 # Sale Approval Workflow Routes

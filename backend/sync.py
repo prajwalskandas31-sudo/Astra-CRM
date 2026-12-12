@@ -152,6 +152,16 @@ SALE_AMOUNT_FIELDS = ("grossSales", "netSales")
 CALL_COUNT_MAX = 5000           # calls a person can log in one day
 
 
+def lead_pool_keys(lead: dict) -> list:
+    """Index keys of an unassigned lead: its language and "*" (any language). Same unassigned rule as the browser's
+    isUnassignedLead (src/lib/teamScope.js)."""
+    unassigned = (bool(lead.get("isUnassigned")) or not lead.get("assignedToId")
+                  or lead.get("assignedToId") == "unassigned" or lead.get("assignedToName") == "Unassigned")
+    if not unassigned:
+        return []
+    return [("pool", "*"), ("pool", str(lead.get("language") or "").strip().lower())]
+
+
 def _today_ist() -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 5.5 * 3600))
 
@@ -884,10 +894,12 @@ def _txns_of(doc: dict) -> set:
 # not a scan of each record's JSON
 for _collection, _label in PAN_SOURCES:
     if _collection == "leads":
-        # Leads also index their phone (last 10 digits), for the duplicate check on new leads
-        store.register_keys(_collection, "pan-txn-phone-v1",
+        # Leads also index their phone (last 10 digits), for the duplicate check on new leads, and while
+        # unassigned their language ("pool"), so Assign Leads by Language never reads every lead
+        store.register_keys(_collection, "pan-txn-phone-pool-v2",
                             lambda doc: [("pan", p) for p in _pans_of(doc)] + [("txn", t) for t in _txns_of(doc)]
-                            + ([("phone", _digits10(doc.get("phone")))] if _digits10(doc.get("phone")) else []))
+                            + ([("phone", _digits10(doc.get("phone")))] if _digits10(doc.get("phone")) else [])
+                            + lead_pool_keys(doc))
         continue
     store.register_keys(_collection, "pan-txn-v1",
                         lambda doc: [("pan", p) for p in _pans_of(doc)] + [("txn", t) for t in _txns_of(doc)])
