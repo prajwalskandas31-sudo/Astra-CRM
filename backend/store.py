@@ -128,6 +128,8 @@ class _Postgres:
                 seq BIGINT NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE, updated_at TEXT NOT NULL,
                 PRIMARY KEY (collection, id))""")
             conn.execute("CREATE INDEX IF NOT EXISTS records_by_seq ON records (collection, seq)")
+            # Live records of a collection, newest first, from the index alone (Master Data pages, counts)
+            conn.execute("CREATE INDEX IF NOT EXISTS records_live_by_seq ON records (collection, deleted, seq)")
             conn.execute("CREATE INDEX IF NOT EXISTS records_seq ON records (seq)")
             conn.execute("CREATE INDEX IF NOT EXISTS records_by_owner ON records (collection, owner, seq)")
             conn.execute("""CREATE TABLE IF NOT EXISTS record_moves (
@@ -206,6 +208,8 @@ class _SQLite:
                 seq INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
                 PRIMARY KEY (collection, id))""")
             conn.execute("CREATE INDEX IF NOT EXISTS records_by_seq ON records (collection, seq)")
+            # Live records of a collection, newest first, from the index alone (Master Data pages, counts)
+            conn.execute("CREATE INDEX IF NOT EXISTS records_live_by_seq ON records (collection, deleted, seq)")
             conn.execute("CREATE INDEX IF NOT EXISTS records_seq ON records (seq)")
             conn.execute("CREATE INDEX IF NOT EXISTS records_by_owner ON records (collection, owner, seq)")
             conn.execute("""CREATE TABLE IF NOT EXISTS record_moves (
@@ -393,9 +397,9 @@ def ids_by_key(collection: str, kind: str, value: str, limit: Optional[int] = No
     if collection not in _key_fns:
         raise ValueError(f"no lookup keys registered for {collection}")
     _ensure_keys(collection)
-    query = """SELECT k.id FROM record_keys k JOIN records r ON r.collection = k.collection AND r.id = k.id
-                 WHERE k.kind = ? AND k.value = ? AND k.collection = ? AND r.deleted = ? ORDER BY k.id"""
-    params: list = [kind, value, collection, False]
+    # record_keys holds keys of live records only: read from the covering index, no join with records
+    query = "SELECT id FROM record_keys WHERE kind = ? AND value = ? AND collection = ? ORDER BY id"
+    params: list = [kind, value, collection]
     if limit is not None:
         query += " LIMIT ?"
         params.append(int(limit))
@@ -407,9 +411,8 @@ def count_by_key(collection: str, kind: str, value: str) -> int:
     if collection not in _key_fns:
         raise ValueError(f"no lookup keys registered for {collection}")
     _ensure_keys(collection)
-    rows = _rows("""SELECT COUNT(*) FROM record_keys k JOIN records r ON r.collection = k.collection AND r.id = k.id
-                    WHERE k.kind = ? AND k.value = ? AND k.collection = ? AND r.deleted = ?""",
-                 (kind, value, collection, False))
+    rows = _rows("SELECT COUNT(*) FROM record_keys WHERE kind = ? AND value = ? AND collection = ?",
+                 (kind, value, collection))
     return int(rows[0][0]) if rows else 0
 
 
@@ -468,9 +471,8 @@ def existing_key_values(collection: str, kind: str, values: Iterable[str]) -> se
     _ensure_keys(collection)
     found: set = set()
     for chunk in _chunks(list(dict.fromkeys(v for v in values if v))):
-        rows = _rows(f"""SELECT DISTINCT k.value FROM record_keys k JOIN records r ON r.collection = k.collection AND r.id = k.id
-                         WHERE k.kind = ? AND k.collection = ? AND r.deleted = ? AND k.value IN ({', '.join('?' for _ in chunk)})""",
-                     [kind, collection, False, *chunk])
+        rows = _rows(f"SELECT DISTINCT value FROM record_keys WHERE kind = ? AND collection = ? AND value IN ({', '.join('?' for _ in chunk)})",
+                     [kind, collection, *chunk])
         found.update(r[0] for r in rows)
     return found
 

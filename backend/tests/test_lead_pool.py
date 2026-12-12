@@ -151,3 +151,18 @@ def test_reassign_and_delete_pool_leads_on_the_server(crm, sa):
     res = crm.client.request("DELETE", "/api/leads/granular-delete", headers=bearer(sa), json={"leadIds": ["pg-3", "pg-4"]})
     assert res.status_code == 200 and "Deleted 2" in res.json()["message"]
     assert crm.client.get("/api/leads/pool", headers=bearer(sa)).json()["total"] == before - 5
+
+
+def test_a_big_upload_is_one_audit_entry_per_batch(crm, sa):
+    rows = [{"contactPerson": f"Bulk {i}", "phone": f"44{i:08d}", "language": "Kannada"} for i in range(600)]
+    res = crm.client.post("/api/leads/bulk-upload", headers=bearer(sa), json={"fileName": "audit-bulk.xlsx", "rows": rows})
+    assert res.status_code == 200 and res.json()["added"] == 600
+    entries = crm.store._rows("SELECT summary, actor_name, collection FROM audit_log WHERE summary LIKE ?", ("%audit-bulk.xlsx%",))
+    assert len(entries) == 1
+    summary, actor, collection = entries[0]
+    assert summary == "Added 600 leads records in one batch from file 'audit-bulk.xlsx'" and collection == "leads" and actor
+    # The Master Data records of the same upload are one entry too, and a small upload still logs each record
+    assert crm.store._rows("SELECT COUNT(*) FROM audit_log WHERE summary LIKE ?", ("Added 600 masterRecords records%",))[0][0] == 1
+    crm.client.post("/api/leads/bulk-upload", headers=bearer(sa), json={"fileName": "small.xlsx", "rows": [
+        {"contactPerson": "Solo", "phone": "4300000001", "language": "Kannada"}]})
+    assert crm.store._rows("SELECT COUNT(*) FROM audit_log WHERE summary LIKE ?", ("Created leads 'Solo%",))[0][0] == 1
