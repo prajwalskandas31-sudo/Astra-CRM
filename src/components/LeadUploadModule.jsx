@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import * as XLSX from 'xlsx';
 import { useCRM } from '../context/CRMContext';
 import { useToast } from './ToastNotification';
@@ -19,6 +19,8 @@ import {
   FileText
 } from 'lucide-react';
 import { useCanDownload } from '../lib/downloadAccess';
+import { buildLeadIndex, unassignedCountFor, assignedCountFor, totalCountFor, newLeadCountFor, LARGE_BATCH, ADMIN_TARGET_ROLES } from '../lib/leadIndex';
+import { confirmAsync } from './ConfirmDialog';
 import { readLeadFile, isLeadFile, parseCsvLine, normalizeHeader, LEAD_FILE_ACCEPT } from '../lib/leadFile';
 
 export const LeadUploadModule = () => {
@@ -33,7 +35,7 @@ export const LeadUploadModule = () => {
     users = [], 
     masterRecords = [], 
     addMasterRecords, 
-    assignLeadsByLanguage 
+    allocateLeadsByLanguage
   } = useCRM();
   
   const { showToast } = useToast();
@@ -63,6 +65,9 @@ export const LeadUploadModule = () => {
   // Dynamic Lead Assignment State (Block 1 Integration)
   const [assignLang, setAssignLang] = useState('Hindi');
   const [assignQty, setAssignQty] = useState('10');
+  const [allocating, setAllocating] = useState(false);
+  // One pass over the leads per change; the page's counts read from it
+  const leadIndex = useMemo(() => buildLeadIndex(leads), [leads]);
   const [assignTargetUserId, setAssignTargetUserId] = useState(() => {
     const activeExec = (users || []).find(u => u.status === 'Active' && u.role === 'Executive');
     const firstActive = (users || []).find(u => u.status === 'Active');
@@ -349,65 +354,59 @@ export const LeadUploadModule = () => {
   // ==========================================
   // HANDLER: Dynamic Lead Assignment by Language (Block 1 Routing)
   // ==========================================
-  const handleAssignLeads = () => {
-    // Quantity Validation: Check empty
+  const handleAssignLeads = async () => {
+    if (allocating) return;
     if (assignQty === undefined || assignQty === null || String(assignQty).trim() === '') {
       showToast('Quantity Validation: Assign Quantity field is required.', 'error');
       return;
     }
-
     const qty = Number(assignQty);
     if (!Number.isInteger(qty) || qty <= 0) {
       showToast('Quantity Validation: Assign Quantity must be a valid positive integer greater than zero.', 'error');
       return;
     }
-
     if (!assignTargetUserId) {
       showToast('Validation: Please pick the user to assign the leads to.', 'warning');
       return;
     }
-
     const targetUser = users.find(u => u.id === assignTargetUserId);
     if (!targetUser) {
       showToast('Validation: Selected user not found.', 'error');
       return;
     }
-
-    // Available unassigned leads in queue matching the active language filter
-    const matchingUnassigned = leads.filter(l => 
-      ((l.language || '').trim().toLowerCase() === (assignLang || '').trim().toLowerCase() || assignLang.toLowerCase() === 'all') &&
-      (l.isUnassigned || !l.assignedToId || l.assignedToName === 'Unassigned' || l.assignedToId === 'unassigned' || !l.assigned_user_id)
-    );
-    const availableCount = matchingUnassigned.length;
-
-    // Quantity Validation: Prevent allocation if zero available or exceeds total unassigned leads
+    const availableCount = unassignedCountFor(leadIndex, assignLang);
     if (availableCount === 0) {
       showToast(`Quantity Validation: There are no unassigned ${assignLang} leads to assign.`, 'error');
       return;
     }
-
     if (qty > availableCount) {
       showToast(`Quantity Validation: Cannot allocate ${qty} lead(s). Only ${availableCount} unassigned ${assignLang} lead(s) are available.`, 'error');
       return;
     }
-
-    // Execution Rule: strictly limit batch size to exact numeric value N
-    const result = assignLeadsByLanguage(assignLang, qty, assignTargetUserId);
-    if (!result || !result.success) {
-      showToast(result?.error || 'Lead allocation failed.', 'error');
-      return;
+    if (qty >= LARGE_BATCH || ADMIN_TARGET_ROLES.has(targetUser.role)) {
+      const ok = await confirmAsync(
+        `Assign ${qty.toLocaleString('en-IN')} ${assignLang} lead(s) to ${targetUser.name} (${targetUser.role})?`,
+        { confirmLabel: 'Assign' });
+      if (!ok) return;
     }
 
-    const allocatedCount = result.assigned;
-    const remainingCount = result.remainingUnassigned;
-
-    showToast(`Successfully allocated exactly ${allocatedCount} ${assignLang} lead(s) to ${targetUser.name} (${targetUser.role})! Remaining unassigned: ${remainingCount}. Synced with Block 3 Reports.`, 'success');
-
-    // Auto-update assignQty input sensibly
-    if (remainingCount > 0) {
-      setAssignQty(String(Math.min(allocatedCount, remainingCount)));
-    } else {
-      setAssignQty('');
+    setAllocating(true);
+    try {
+      const result = await allocateLeadsByLanguage(assignLang, qty, assignTargetUserId);
+      if (!result || !result.success) {
+        showToast(result?.error || 'Lead allocation failed. Nothing was assigned.', 'error');
+        return;
+      }
+      const allocatedCount = result.assigned;
+      const remainingCount = result.remainingUnassigned;
+      showToast(`Assigned ${allocatedCount} ${assignLang} lead(s) to ${targetUser.name} (${targetUser.role}). Remaining unassigned: ${remainingCount}.`, 'success');
+      if (remainingCount > 0) {
+        setAssignQty(String(Math.min(allocatedCount, remainingCount)));
+      } else {
+        setAssignQty('');
+      }
+    } finally {
+      setAllocating(false);
     }
   };
 
@@ -417,25 +416,18 @@ export const LeadUploadModule = () => {
   const languagesList = ['English', 'Hindi', 'Kannada', 'Tamil', 'Telugu', 'Marathi', 'Malayalam', 'Bengali'];
 
   // Super Admin View Section 1: Unassigned leads breakdown language-wise
-  const unassignedLeads = leads.filter(l => 
-    l.isUnassigned || !l.assignedToId || l.assignedToName === 'Unassigned' || l.assignedToId === 'unassigned' || !l.assigned_user_id
-  );
-  const languageBreakdown = languagesList.map(lang => {
-    const unassignedCount = unassignedLeads.filter(l => (l.language || '').toLowerCase() === lang.toLowerCase()).length;
-    const totalCount = leads.filter(l => (l.language || '').toLowerCase() === lang.toLowerCase()).length;
-    return { language: lang, unassignedCount, totalCount };
-  });
+  const languageBreakdown = languagesList.map(lang => ({
+    language: lang,
+    unassignedCount: unassignedCountFor(leadIndex, lang),
+    totalCount: totalCountFor(leadIndex, lang),
+  }));
 
   // User Level View Section 2: Count of 'New Lead' disposition per user from Block 2
-  const userPerformanceList = users.map(u => {
-    const userNewLeads = leads.filter(l => (l.assignedToId === u.id || l.assigned_user_id === u.id || l.assignedToName === u.name) && l.disposition === 'New Lead');
-    const userTotalLeads = leads.filter(l => l.assignedToId === u.id || l.assigned_user_id === u.id || l.assignedToName === u.name);
-    return {
-      user: u,
-      newLeadCount: userNewLeads.length,
-      totalLeadCount: userTotalLeads.length
-    };
-  });
+  const userPerformanceList = users.map(u => ({
+    user: u,
+    newLeadCount: newLeadCountFor(leadIndex, u),
+    totalLeadCount: assignedCountFor(leadIndex, u),
+  }));
 
   // Instant PDF / Printable Report Export Handler
   const handleDownloadPDFReport = () => {
@@ -477,7 +469,7 @@ export const LeadUploadModule = () => {
 
         <div class="section">
           <div class="section-title">Page 1: Super Admin View - Unassigned Leads Language Breakdown</div>
-          <p style="font-size: 13px; color: #475569;">Total Unassigned Leads in Central Database: <strong>${unassignedLeads.length}</strong></p>
+          <p style="font-size: 13px; color: #475569;">Total Unassigned Leads in Central Database: <strong>${leadIndex.unassignedTotal}</strong></p>
           <table>
             <thead>
               <tr>
@@ -572,7 +564,7 @@ export const LeadUploadModule = () => {
                   onClick={() => setActiveSubBlock('bulk')}
                   style={{ fontSize: '0.8rem', padding: '6px 12px' }}
                 >
-                  <Upload size={13} /> Bulk Upload & Routing ({unassignedLeads.length})
+                  <Upload size={13} /> Bulk Upload & Routing ({leadIndex.unassignedTotal})
                 </button>
               </>
             )}
@@ -935,15 +927,12 @@ export const LeadUploadModule = () => {
 
           {/* Language-Based Lead Assignment Engine (Block 1 Routing) — disabled in Lead Upload Module */}
           {false && (() => {
-            const currentLangMatching = unassignedLeads.filter(l => 
-              assignLang.toLowerCase() === 'all' || (l.language || '').toLowerCase() === assignLang.toLowerCase()
-            );
-            const currentLangAvailableCount = currentLangMatching.length;
+            const currentLangAvailableCount = unassignedCountFor(leadIndex, assignLang);
             const parsedQty = Number(assignQty);
             const isQtyEmpty = assignQty === undefined || assignQty === null || String(assignQty).trim() === '';
             const isQtyValid = !isQtyEmpty && Number.isInteger(parsedQty) && parsedQty > 0;
             const isQtyExceeded = isQtyValid && parsedQty > currentLangAvailableCount;
-            const canAllocate = currentLangAvailableCount > 0 && isQtyValid && !isQtyExceeded && Boolean(assignTargetUserId);
+            const canAllocate = !allocating && currentLangAvailableCount > 0 && isQtyValid && !isQtyExceeded && Boolean(assignTargetUserId);
 
             return (
               <div className="directory-card" style={{ padding: '22px 24px', border: '1px solid var(--border-color)' }}>
@@ -956,7 +945,7 @@ export const LeadUploadModule = () => {
                       <Tag size={12} /> {assignLang}: {currentLangAvailableCount} Unassigned Available
                     </span>
                     <span className="badge" style={{ backgroundColor: 'var(--bg-input)', color: 'var(--text-muted)', fontSize: '0.76rem', padding: '4px 8px' }}>
-                      Total Queue: {unassignedLeads.length}
+                      Total Queue: {leadIndex.unassignedTotal}
                     </span>
                   </div>
                 </div>
@@ -979,9 +968,7 @@ export const LeadUploadModule = () => {
                       onChange={(e) => {
                         const newLang = e.target.value;
                         setAssignLang(newLang);
-                        const newAvail = unassignedLeads.filter(l => 
-                          newLang.toLowerCase() === 'all' || (l.language || '').toLowerCase() === newLang.toLowerCase()
-                        ).length;
+                        const newAvail = unassignedCountFor(leadIndex, newLang);
                         if (newAvail > 0) {
                           setAssignQty(String(Math.min(10, newAvail)));
                         } else {
@@ -990,7 +977,7 @@ export const LeadUploadModule = () => {
                       }}
                     >
                       {languagesList.map(lang => {
-                        const count = unassignedLeads.filter(l => (l.language || '').toLowerCase() === lang.toLowerCase()).length;
+                        const count = unassignedCountFor(leadIndex, lang);
                         return (
                           <option key={lang} value={lang}>
                             {lang} ({count} unassigned)
@@ -1048,7 +1035,7 @@ export const LeadUploadModule = () => {
                     <label style={{ fontWeight: 600, fontSize: '0.82rem' }}>Assign To User:</label>
                     <select value={assignTargetUserId} onChange={(e) => setAssignTargetUserId(e.target.value)}>
                       {users.filter(u => u.status === 'Active').map(u => {
-                        const userNewLeadsCount = leads.filter(l => (l.assignedToId === u.id || l.assigned_user_id === u.id || l.assignedToName === u.name) && l.disposition === 'New Lead').length;
+                        const userNewLeadsCount = newLeadCountFor(leadIndex, u);
                         return (
                           <option key={u.id} value={u.id}>
                             {u.name} ({u.role}) — {userNewLeadsCount} New Leads
@@ -1092,7 +1079,7 @@ export const LeadUploadModule = () => {
                   </div>
                   <div style={{ display: 'flex', gap: '12px' }}>
                     <span>Queue Remaining: <strong style={{ color: 'var(--text-main)' }}>{currentLangAvailableCount}</strong></span>
-                    <span>Total Pool: <strong style={{ color: 'var(--text-main)' }}>{unassignedLeads.length}</strong></span>
+                    <span>Total Pool: <strong style={{ color: 'var(--text-main)' }}>{leadIndex.unassignedTotal}</strong></span>
                   </div>
                 </div>
               </div>
@@ -1203,7 +1190,7 @@ export const LeadUploadModule = () => {
                 <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>
                   Total Unassigned Leads
                 </span>
-                <h2 style={{ color: '#3b82f6', margin: '6px 0 0 0', fontSize: '1.6rem' }}>{unassignedLeads.length}</h2>
+                <h2 style={{ color: '#3b82f6', margin: '6px 0 0 0', fontSize: '1.6rem' }}>{leadIndex.unassignedTotal}</h2>
                 <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Ready for Language Assignment</span>
               </div>
 
@@ -1212,7 +1199,7 @@ export const LeadUploadModule = () => {
                   Total System 'New Lead' Status
                 </span>
                 <h2 style={{ color: 'var(--accent-primary)', margin: '6px 0 0 0', fontSize: '1.6rem' }}>
-                  {leads.filter(l => l.disposition === 'New Lead').length}
+                  {leadIndex.newLeadTotal}
                 </h2>
                 <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Current disposition</span>
               </div>

@@ -31,6 +31,7 @@ import {
   Hash
 } from 'lucide-react';
 import { confirmAsync } from './ConfirmDialog';
+import { buildLeadIndex, unassignedCountFor, assignedCountFor, batchLeads, LARGE_BATCH, ADMIN_TARGET_ROLES } from '../lib/leadIndex';
 
 /** The bulk-upload file a lead came from ('' for leads added one by one without a file). */
 export const leadSourceFile = (lead) => lead?.sourceFileName || lead?.sourceFile || lead?.batchName || '';
@@ -84,7 +85,7 @@ export const LeadSummarySuperAdmin = () => {
     reassignAssignmentFile,
     granularReassignLeads,
     granularDeleteLeads,
-    assignLeadsByLanguage
+    allocateLeadsByLanguage
   } = useCRM();
 
   const { addToast } = useToast();
@@ -126,11 +127,10 @@ export const LeadSummarySuperAdmin = () => {
   const [b4AssignQty, setB4AssignQty] = useState('10');
   const [b4AssignTargetUserId, setB4AssignTargetUserId] = useState('');
 
-  const unassignedLeads = useMemo(() => {
-    return leads.filter(l => 
-      l.isUnassigned || !l.assignedToId || l.assignedToName === 'Unassigned' || l.assignedToId === 'unassigned' || !l.assigned_user_id
-    );
-  }, [leads]);
+  // One pass over the leads whenever they change; every count on this page reads from it (the old per-user and
+  // per-batch scans of all leads made each keystroke take seconds with 50,000+ leads)
+  const leadIndex = useMemo(() => buildLeadIndex(leads), [leads]);
+  const [allocating, setAllocating] = useState(false);
 
   const languagesList = ['English', 'Hindi', 'Kannada', 'Tamil', 'Telugu', 'Marathi', 'Malayalam', 'Bengali'];
 
@@ -142,7 +142,8 @@ export const LeadSummarySuperAdmin = () => {
     }
   }, [users, b4AssignTargetUserId]);
 
-  const handleB4AssignLeads = () => {
+  const handleB4AssignLeads = async () => {
+    if (allocating) return;
     if (b4AssignQty === undefined || b4AssignQty === null || String(b4AssignQty).trim() === '') {
       addToast('Quantity Validation: Assign Quantity field is required.', 'error');
       return;
@@ -161,11 +162,7 @@ export const LeadSummarySuperAdmin = () => {
       addToast('Validation: Selected user not found.', 'error');
       return;
     }
-
-    const currentLangMatching = unassignedLeads.filter(l => 
-      b4AssignLang.toLowerCase() === 'all' || (l.language || '').toLowerCase() === b4AssignLang.toLowerCase()
-    );
-    const availableCount = currentLangMatching.length;
+    const availableCount = unassignedCountFor(leadIndex, b4AssignLang);
     if (availableCount === 0) {
       addToast(`Quantity Validation: There are no unassigned ${b4AssignLang} leads to assign.`, 'error');
       return;
@@ -174,18 +171,29 @@ export const LeadSummarySuperAdmin = () => {
       addToast(`Quantity Validation: Cannot allocate ${qty} lead(s). Only ${availableCount} unassigned ${b4AssignLang} lead(s) are available.`, 'error');
       return;
     }
-
-    const result = assignLeadsByLanguage(b4AssignLang, qty, b4AssignTargetUserId);
-    if (!result || !result.success) {
-      addToast(result?.error || 'Lead allocation failed.', 'error');
-      return;
+    // A big batch, or one to an admin account, is checked once more: on 12 Dec 9,000 leads went to the Super Admin by mistake
+    if (qty >= LARGE_BATCH || ADMIN_TARGET_ROLES.has(targetUser.role)) {
+      const ok = await confirmAsync(
+        `Assign ${qty.toLocaleString('en-IN')} ${b4AssignLang} lead(s) to ${targetUser.name} (${targetUser.role})?`,
+        { confirmLabel: 'Assign' });
+      if (!ok) return;
     }
 
-    addToast(`Successfully allocated exactly ${result.assigned} ${b4AssignLang} lead(s) to ${targetUser.name} (${targetUser.role})! Remaining unassigned: ${result.remainingUnassigned}.`, 'success');
-    if (result.remainingUnassigned > 0) {
-      setB4AssignQty(String(Math.min(result.assigned, result.remainingUnassigned)));
-    } else {
-      setB4AssignQty('');
+    setAllocating(true);
+    try {
+      const result = await allocateLeadsByLanguage(b4AssignLang, qty, b4AssignTargetUserId);
+      if (!result?.success) {
+        addToast(result?.error || 'Lead allocation failed. Nothing was assigned.', 'error');
+        return;
+      }
+      addToast(`Assigned ${result.assigned} ${b4AssignLang} lead(s) to ${targetUser.name} (${targetUser.role}). Remaining unassigned: ${result.remainingUnassigned}.`, 'success');
+      if (result.remainingUnassigned > 0) {
+        setB4AssignQty(String(Math.min(result.assigned, result.remainingUnassigned)));
+      } else {
+        setB4AssignQty('');
+      }
+    } finally {
+      setAllocating(false);
     }
   };
 
@@ -316,15 +324,18 @@ export const LeadSummarySuperAdmin = () => {
   };
 
   // Handle Fulfill Request
-  const handleConfirmFulfillRequest = () => {
-    if (!showFulfillModal) return;
+  const handleConfirmFulfillRequest = async () => {
+    if (!showFulfillModal || allocating) return;
+    setAllocating(true);
     try {
       const targetUser = users.find(u => u.id === fulfillTargetUserId) || users.find(u => u.name === showFulfillModal.requestedByName);
       
-      const result = fulfillLeadRequest(showFulfillModal.id, fulfillQuantity, targetUser?.id, showFulfillModal.language);
-      const { assigned, requested } = result || {};
+      const result = await fulfillLeadRequest(showFulfillModal.id, fulfillQuantity, targetUser?.id, showFulfillModal.language);
+      const { assigned, requested, error } = result || {};
 
-      if (assigned >= requested) {
+      if (error) {
+        addToast(error, 'error');
+      } else if (assigned >= requested) {
         addToast(`Leads assigned successfully to ${showFulfillModal.requestedByName}.`, 'success');
       } else {
         const notAssigned = (requested || 0) - (assigned || 0);
@@ -335,7 +346,9 @@ export const LeadSummarySuperAdmin = () => {
       }
     } catch (err) {
       console.error('Error fulfilling request:', err);
+      addToast('The request could not be fulfilled. Nothing was assigned.', 'error');
     } finally {
+      setAllocating(false);
       setShowFulfillModal(null);
     }
   };
@@ -379,16 +392,8 @@ export const LeadSummarySuperAdmin = () => {
   const instanceStats = useMemo(() => {
     if (!activeInstanceModal) return null;
     const currentInst = assignmentInstances.find(i => i.id === activeInstanceModal.id) || activeInstanceModal;
-    const batchLeadIds = currentInst.leadIds || [];
-    const instLeads = leads.filter(l => {
-      const matchesUser = l.assignedToId === currentInst.assignedToId || l.assigned_user_id === currentInst.assignedToId;
-      // Lead must be in the original batch
-      if (batchLeadIds.length > 0 && !batchLeadIds.includes(l.id)) return false;
-      // Lead must still be assigned to the original user (not reassigned away)
-      if (batchLeadIds.length > 0) return matchesUser;
-      // Fallback: no leadIds recorded, match by assignedToId only
-      return matchesUser;
-    });
+    // The batch's leads that are still with the user it was given to (not reassigned away)
+    const instLeads = batchLeads(leadIndex, currentInst);
     const total = instLeads.length;
     const dialed = instLeads.filter(l => l.disposition && l.disposition !== 'New Lead').length;
     const uncontacted = Math.max(0, total - dialed);
@@ -401,7 +406,7 @@ export const LeadSummarySuperAdmin = () => {
     });
 
     return { total, dialed, uncontacted, instLeads, dispositionBreakdown };
-  }, [activeInstanceModal, assignmentInstances, leads, dispositions]);
+  }, [activeInstanceModal, assignmentInstances, leadIndex, dispositions]);
   const instanceRows = useShowMore(instanceStats?.instLeads);
 
   return (
@@ -426,15 +431,12 @@ export const LeadSummarySuperAdmin = () => {
 
       {/* LANGUAGE-BASED LEAD ASSIGNMENT ENGINE (BLOCK 1 ROUTING) */}
       {(() => {
-        const currentLangMatching = unassignedLeads.filter(l => 
-          b4AssignLang.toLowerCase() === 'all' || (l.language || '').toLowerCase() === b4AssignLang.toLowerCase()
-        );
-        const currentLangAvailableCount = currentLangMatching.length;
+        const currentLangAvailableCount = unassignedCountFor(leadIndex, b4AssignLang);
         const parsedQty = Number(b4AssignQty);
         const isQtyEmpty = b4AssignQty === undefined || b4AssignQty === null || String(b4AssignQty).trim() === '';
         const isQtyValid = !isQtyEmpty && Number.isInteger(parsedQty) && parsedQty > 0;
         const isQtyExceeded = isQtyValid && parsedQty > currentLangAvailableCount;
-        const canAllocate = currentLangAvailableCount > 0 && isQtyValid && !isQtyExceeded && Boolean(b4AssignTargetUserId);
+        const canAllocate = !allocating && currentLangAvailableCount > 0 && isQtyValid && !isQtyExceeded && Boolean(b4AssignTargetUserId);
 
         return (
           <div className="card" style={{ padding: '1.25rem 1.5rem', border: '1px solid var(--border-color)' }}>
@@ -447,7 +449,7 @@ export const LeadSummarySuperAdmin = () => {
                   <Tag size={12} /> {b4AssignLang}: {currentLangAvailableCount} Unassigned Available
                 </span>
                 <span className="badge" style={{ backgroundColor: 'var(--bg-input)', color: 'var(--text-muted)', fontSize: '0.76rem', padding: '4px 8px' }}>
-                  Total Queue: {unassignedLeads.length}
+                  Total Queue: {leadIndex.unassignedTotal}
                 </span>
               </div>
             </div>
@@ -470,9 +472,7 @@ export const LeadSummarySuperAdmin = () => {
                   onChange={(e) => {
                     const newLang = e.target.value;
                     setB4AssignLang(newLang);
-                    const newAvail = unassignedLeads.filter(l => 
-                      newLang.toLowerCase() === 'all' || (l.language || '').toLowerCase() === newLang.toLowerCase()
-                    ).length;
+                    const newAvail = unassignedCountFor(leadIndex, newLang);
                     if (newAvail > 0) {
                       setB4AssignQty(String(Math.min(10, newAvail)));
                     } else {
@@ -482,7 +482,7 @@ export const LeadSummarySuperAdmin = () => {
                   style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: 'var(--text-main)' }}
                 >
                   {languagesList.map(lang => {
-                    const count = unassignedLeads.filter(l => (l.language || '').toLowerCase() === lang.toLowerCase()).length;
+                    const count = unassignedCountFor(leadIndex, lang);
                     return (
                       <option key={lang} value={lang}>
                         {lang} ({count} unassigned)
@@ -735,7 +735,7 @@ export const LeadSummarySuperAdmin = () => {
                   style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: 'var(--text-main)' }}
                 >
                   {users?.filter(u => u.status === 'Active').map(u => {
-                    const userAssignedCount = leads.filter(l => !l.isUnassigned && l.assignedToId !== 'unassigned' && l.assignedToName !== 'Unassigned' && (l.assignedToId === u.id || l.assigned_user_id === u.id || l.assignedToName === u.name)).length;
+                    const userAssignedCount = assignedCountFor(leadIndex, u);
                     return (
                       <option key={u.id} value={u.id}>
                         {u.name} ({u.role}) — {userAssignedCount} Assigned Leads
@@ -762,7 +762,9 @@ export const LeadSummarySuperAdmin = () => {
                     fontWeight: 600
                   }}
                 >
-                  {currentLangAvailableCount === 0 
+                  {allocating
+                    ? 'Assigning…'
+                    : currentLangAvailableCount === 0 
                     ? 'No Leads Available' 
                     : isQtyExceeded 
                     ? 'Quantity Exceeded' 
@@ -1084,13 +1086,7 @@ export const LeadSummarySuperAdmin = () => {
             </thead>
             <tbody>
               {visibleInstances.map(inst => {
-                const instLeads = leads.filter(l => {
-                  const matchesUser = (l.assignedToId === inst.assignedToId || l.assigned_user_id === inst.assignedToId);
-                  if (inst.leadIds && inst.leadIds.length > 0) {
-                    return inst.leadIds.includes(l.id) && matchesUser;
-                  }
-                  return matchesUser;
-                });
+                const instLeads = batchLeads(leadIndex, inst);
                 const total = instLeads.length;
                 const dialed = instLeads.filter(l => l.disposition && l.disposition !== 'New Lead').length;
                 const uncontacted = Math.max(0, total - dialed);
@@ -1441,7 +1437,7 @@ export const LeadSummarySuperAdmin = () => {
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
               <button className="btn btn-secondary" onClick={() => setShowFulfillModal(null)}>Cancel</button>
-              <button className="btn btn-success" onClick={handleConfirmFulfillRequest}>Confirm & Fulfill</button>
+              <button className="btn btn-success" onClick={handleConfirmFulfillRequest} disabled={allocating}>{allocating ? 'Assigning…' : 'Confirm & Fulfill'}</button>
             </div>
           </div>
         </div>

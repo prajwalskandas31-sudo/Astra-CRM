@@ -335,6 +335,31 @@ def find_by_key(collection: str, kind: str, value: str) -> list:
     return [db.load(r[0]) for r in rows]
 
 
+def ids_by_key(collection: str, kind: str, value: str, limit: Optional[int] = None) -> list:
+    """Ids (in id order) of live records holding the lookup key, without loading the records."""
+    if collection not in _key_fns:
+        raise ValueError(f"no lookup keys registered for {collection}")
+    _ensure_keys(collection)
+    query = """SELECT k.id FROM record_keys k JOIN records r ON r.collection = k.collection AND r.id = k.id
+                 WHERE k.kind = ? AND k.value = ? AND k.collection = ? AND r.deleted = ? ORDER BY k.id"""
+    params: list = [kind, value, collection, False]
+    if limit is not None:
+        query += " LIMIT ?"
+        params.append(int(limit))
+    return [r[0] for r in _rows(query, params)]
+
+
+def count_by_key(collection: str, kind: str, value: str) -> int:
+    """How many live records hold the lookup key."""
+    if collection not in _key_fns:
+        raise ValueError(f"no lookup keys registered for {collection}")
+    _ensure_keys(collection)
+    rows = _rows("""SELECT COUNT(*) FROM record_keys k JOIN records r ON r.collection = k.collection AND r.id = k.id
+                    WHERE k.kind = ? AND k.value = ? AND k.collection = ? AND r.deleted = ?""",
+                 (kind, value, collection, False))
+    return int(rows[0][0]) if rows else 0
+
+
 def _drop_keys(conn, collection: str, ids: list) -> None:
     db = backend()
     for chunk in _chunks(ids):

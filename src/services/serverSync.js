@@ -57,6 +57,26 @@ const storedEpoch = () => { try { return localStorage.getItem(EPOCH_KEY); } catc
 const isNewEpoch = (epoch) => !!epoch && storedEpoch() !== epoch;
 const saveEpoch = (epoch) => { try { if (epoch) localStorage.setItem(EPOCH_KEY, epoch); } catch { /* cache only */ } };
 
+/** List state -> {id: doc} for just the given server docs' ids. */
+const localDocsFor = (spec, list, docs) => {
+  const wanted = new Set(docs.map(d => d.id));
+  const found = new Map();
+  if (!wanted.size || !Array.isArray(list)) return found;
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const id = item.id ?? (spec.key ? spec.key(item) : undefined);
+    if (wanted.has(id)) {
+      found.set(id, item.id === id ? item : { ...item, id });
+      if (found.size === wanted.size) break;
+    }
+  }
+  return found;
+};
+
+// List records already known to equal their server copy. React state keeps unchanged records as the same
+// objects, so the change check skips them without comparing anything; a changed record is a new object.
+const confirmedSame = new WeakSet();
+
 const fromDocs = (spec, docs) => {
   if (spec.kind === 'map') {
     const obj = {};
@@ -72,10 +92,12 @@ const fromDocs = (spec, docs) => {
  *   keepWhenServerEmpty: config with built-in defaults; kept (and published by a Super Admin) until the server has some
  *   importLocal: on a brand-new server, the Super Admin's browser uploads the records it held locally
  *   defaultIds: demo records that are never uploaded; defaults (maps): values for keys the server lacks
- * @param options {enabled, token, isSuperAdmin, onRejected(name, rejections)}
- * @returns true once the first full download from the server has been applied
+ * @param options {enabled, token, isSuperAdmin, onRejected(name, rejections), controlRef}
+ *   controlRef.current is set to {pullNow()} so a screen can fetch a server-side change right away
+ * @returns {loaded, problem}: loaded once the first full download is applied; problem is a short text while
+ *   this browser cannot load from or save to the server (shown to the user, so a change is never lost silently)
  */
-export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRejected }) => {
+export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRejected, controlRef }) => {
   const specsRef = useRef(collections);
   specsRef.current = collections;
   const optsRef = useRef({ token, isSuperAdmin, onRejected });
@@ -84,6 +106,18 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
   const state = useRef({ cursor: 0, baselines: {}, ready: false, pushing: false, pushAgain: false, pulling: false });
   const pushTimer = useRef(null);
   const [loaded, setLoaded] = useState(false);
+  const [problem, setProblemState] = useState('');
+  const problemRef = useRef('');
+  const setProblem = (text) => { if (problemRef.current !== text) { problemRef.current = text; setProblemState(text); } };
+  const health = useRef({ pullFailures: 0, pushFailed: false, startedAt: 0 });
+  const updateProblem = () => {
+    const h = health.current;
+    const s = state.current;
+    if (h.pushFailed) setProblem('Your latest changes have not reached the server yet. Retrying…');
+    else if (h.pullFailures >= 3) setProblem('Cannot reach the server. Changes are not being saved; check the internet connection.');
+    else if (!s.ready && h.startedAt && Date.now() - h.startedAt > 20000) setProblem('Still loading data from the server. Changes made now are not saved yet.');
+    else setProblem('');
+  };
   const names = Object.keys(collections);
   const namesKey = names.join(',');
 
@@ -124,7 +158,9 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
       const deleted = new Set(change.deleted || []);
       if (!items.length && !deleted.size) return;
       spec.setValue(prev => {
-        const local = toDocs(spec, prev);
+        // Only the local copies of the incoming records are needed (not a lookup of every record: that took
+        // about a second per poll with 200,000 leads)
+        const local = spec.kind === 'map' ? toDocs(spec, prev) : localDocsFor(spec, prev, items);
         const incoming = new Map();
         items.forEach(d => {
           const mine = local.get(d.id);
@@ -163,8 +199,9 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
     try {
       const since = full ? 0 : s.cursor;
       const res = await fetch(`${API_BASE_URL}/sync?collections=${encodeURIComponent(namesKey)}&since=${since}`, { headers: headers() });
-      if (!res.ok) return;
+      if (!res.ok) { health.current.pullFailures += 1; return; }
       const body = await res.json();
+      health.current.pullFailures = 0;
       if (!body.full && isNewEpoch(body.epoch)) {
         // Reset while this tab was open: reload everything from the server before pushing anything
         s.needFull = true;
@@ -178,8 +215,10 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
       }
     } catch {
       // offline: try again on the next tick
+      health.current.pullFailures += 1;
     } finally {
       s.pulling = false;
+      updateProblem();
     }
   };
 
@@ -193,17 +232,44 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
       if (!spec.canWrite) return;
       if (spec.keepWhenServerEmpty && !optsRef.current.isSuperAdmin && !(s.baselines[name]?.size)) return;
       const baseline = s.baselines[name] || (s.baselines[name] = new Map());
-      const docs = toDocs(spec, spec.value);
-      docs.forEach((doc, id) => {
-        if (spec.defaultIds?.has(id) && !baseline.has(id)) return;  // demo data stays in this browser
-        if (toJson(doc) !== baseline.get(id)) pending.push([name, doc, id]);
-      });
-      baseline.forEach((_, id) => { if (!docs.has(id)) pending.push([name, null, id]); });
+      if (spec.kind === 'map' || !Array.isArray(spec.value)) {
+        const docs = toDocs(spec, spec.value);
+        docs.forEach((doc, id) => {
+          if (spec.defaultIds?.has(id) && !baseline.has(id)) return;  // demo data stays in this browser
+          if (toJson(doc) !== baseline.get(id)) pending.push([name, doc, id]);
+        });
+        baseline.forEach((_, id) => { if (!docs.has(id)) pending.push([name, null, id]); });
+        return;
+      }
+      // Lists (leads can be 200,000+): one pass, unchanged records skipped by identity
+      let inBaseline = 0;
+      for (const item of spec.value) {
+        if (!item || typeof item !== 'object') continue;
+        const id = item.id ?? (spec.key ? spec.key(item) : undefined);
+        if (typeof id !== 'string' || !id) continue;
+        const base = baseline.get(id);
+        if (base !== undefined) inBaseline += 1;
+        if (confirmedSame.has(item) && base !== undefined) continue;
+        if (spec.defaultIds?.has(id) && base === undefined) continue;  // demo data stays in this browser
+        const doc = item.id === id ? item : { ...item, id };
+        if (toJson(doc) === base) { if (doc === item) confirmedSame.add(item); }
+        else pending.push([name, doc, id]);
+      }
+      if (inBaseline !== baseline.size) {
+        // Something was removed (or listed twice): only now collect every id to find which
+        const present = new Set();
+        spec.value.forEach(item => {
+          const id = item && typeof item === 'object' ? (item.id ?? (spec.key ? spec.key(item) : undefined)) : undefined;
+          if (typeof id === 'string' && id) present.add(id);
+        });
+        baseline.forEach((_, id) => { if (!present.has(id)) pending.push([name, null, id]); });
+      }
     });
     if (!pending.length) return;
 
     s.pushing = true;
     let rejectedAny = false;
+    let failed = false;
     try {
       const chunks = [];
       let current = [], size = 0;
@@ -224,7 +290,7 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
           if (doc) c.upserts.push(doc); else c.deletes.push(id);
         });
         const res = await fetch(`${API_BASE_URL}/sync`, { method: 'POST', headers: headers(), body: JSON.stringify({ collections: payload }) });
-        if (!res.ok) { console.warn('CRM sync: push failed', res.status); break; }
+        if (!res.ok) { console.warn('CRM sync: push failed', res.status); failed = true; break; }
         const body = await res.json();
         chunk.forEach(([name, doc, id]) => {
           if (!(body.saved?.[name] || []).includes(id)) return;
@@ -241,8 +307,11 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
       }
     } catch {
       // offline: the diff is recomputed and retried on the next change or tick
+      failed = true;
     } finally {
       s.pushing = false;
+      health.current.pushFailed = failed;
+      updateProblem();
     }
     if (rejectedAny) await pull(true);  // put back the server's version of what was refused
     if (s.pushAgain) { s.pushAgain = false; schedulePush(); }
@@ -257,11 +326,15 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
   useEffect(() => {
     if (!enabled || !token) return undefined;
     state.current = { cursor: 0, baselines: {}, ready: false, pushing: false, pushAgain: false, pulling: false };
+    health.current = { pullFailures: 0, pushFailed: false, startedAt: Date.now() };
     setLoaded(false);
+    setProblem('');
+    if (controlRef) controlRef.current = { pullNow: () => pull(false) };
     pull(true);
     let lastFull = Date.now();
     let timer;
     const tick = async () => {
+      updateProblem();
       if (state.current.needFull) {
         state.current.needFull = false;
         lastFull = Date.now();
@@ -279,6 +352,8 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
     const onVisible = () => { if (!document.hidden) pull(false); };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      if (controlRef) controlRef.current = null;
+      setProblem('');
       clearTimeout(timer);
       clearTimeout(pushTimer.current);
       document.removeEventListener('visibilitychange', onVisible);
@@ -291,5 +366,5 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
     if (enabled && token && state.current.ready) schedulePush();
   }, [enabled, token, ...values]);  // eslint-disable-line react-hooks/exhaustive-deps
 
-  return loaded;
+  return { loaded, problem };
 };

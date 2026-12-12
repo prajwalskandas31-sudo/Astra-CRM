@@ -11,6 +11,7 @@ import {
 import { getPrimarySignatory, pullSignaturesFromServer } from '../services/digitalSignatureService';
 import { buildPaidClient, defaultSegmentsForService, disableTelegram, isTenureOver, todayKey, PAID_STATUS_EXPIRED, sameSegment } from '../services/serviceTenure';
 import { API_BASE_URL, isBackendEnabled, isBackendAuthoritative, readErrorDetail } from '../services/backendConfig';
+import { isUnassignedLead } from '../lib/teamScope';
 import { useServerSync } from '../services/serverSync';
 import { eSignBlockReason, REJECTED_DISPOSITION } from '../lib/clientInfoLock';
 
@@ -57,6 +58,9 @@ if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', flushCache);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushCache(); });
 }
+
+const LEADS_CACHE_MAX = 3000;
+let leadsCacheCleared = false;
 
 const uniqueId = (prefix) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -1186,6 +1190,14 @@ export const CRMProvider = ({ children }) => {
   });
 
   useEffect(() => {
+    // Browser storage holds ~5-10 MB: a Super Admin's full lead list (tens of MB) never fits, and turning it into
+    // text after every change froze the page for seconds. Small lists (an Executive's own leads) are still cached
+    // for a quick start; big ones come from the server, which is the real copy anyway.
+    if (isBackendAuthoritative() && leads.length > LEADS_CACHE_MAX) {
+      pendingCache.delete('crm_leads');
+      if (!leadsCacheCleared) { leadsCacheCleared = true; try { localStorage.removeItem('crm_leads'); } catch { /* cache only */ } }
+      return;
+    }
     cacheLater('crm_leads', leads);
   }, [leads]);
 
@@ -1475,7 +1487,8 @@ export const CRMProvider = ({ children }) => {
   const isSyncAdmin = isSyncSuperAdmin || syncRole === 'Admin';
   const hadLocal = (key) => LOCAL_KEYS_AT_START.has(key);
   const idsOf = (list) => new Set(list.map(i => i.id));
-  const serverDataLoaded = useServerSync({
+  const syncControlRef = useRef(null);
+  const { loaded: serverDataLoaded, problem: syncProblem } = useServerSync({
     leads: { value: leads, setValue: setLeads, kind: 'list', canWrite: true, importLocal: hadLocal('crm_leads'), defaultIds: idsOf(DEFAULT_LEADS) },
     sales: { value: sales, setValue: setSales, kind: 'list', canWrite: true, importLocal: hadLocal('crm_sales'), defaultIds: idsOf(DEFAULT_SALES) },
     assignmentInstances: { value: assignmentInstances, setValue: setAssignmentInstances, kind: 'list', canWrite: true, importLocal: hadLocal('crm_assignment_instances') },
@@ -1507,6 +1520,7 @@ export const CRMProvider = ({ children }) => {
     enabled: serverSyncActive && !!authUser,
     token: authToken,
     isSuperAdmin: isSyncSuperAdmin,
+    controlRef: syncControlRef,
   });
 
   // ─── Login Disclaimer gate ─────────────────────────────────────────────────
@@ -3715,15 +3729,51 @@ export const CRMProvider = ({ children }) => {
     return newReq;
   };
 
-  const fulfillLeadRequest = (requestId, quantity, targetUserId, language) => {
-    // Fulfill request and perform auto-disappear rule
-    setLeadRequests(prev => prev.filter(r => r.id !== requestId));
-    let assigned = 0;
-    const reqQty = parseInt(quantity, 10) || 0;
-    if (targetUserId && language) {
-      assigned = assignLeadsByLanguage(language, reqQty, targetUserId);
+  /**
+   * Assign `quantity` unassigned leads of `language` to one user. Hosted: done by the server in one step and
+   * awaited, so the answer is final (success with the exact count, or the reason nothing was assigned); the new
+   * owners are then pulled straight away. Local development without a server keeps the in-browser version.
+   * @returns {Promise<{success, assigned, remainingUnassigned, error?}>}
+   */
+  const allocateLeadsByLanguage = async (language, quantity, targetUserId, { requestId } = {}) => {
+    if (!serverSyncActive) {
+      const result = assignLeadsByLanguage(language, quantity, targetUserId);
+      if (result?.success && requestId) setLeadRequests(prev => prev.filter(r => r.id !== requestId));
+      return result;
     }
-    return { assigned, requested: reqQty };
+    let res;
+    try {
+      res = await fetch(`${API_BASE_URL}/leads/assign-by-language`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ language, quantity: Number(quantity), targetUserId, requestId: requestId || null }),
+      });
+    } catch {
+      return { success: false, assigned: 0, error: 'Could not reach the server, so nothing was assigned. Check the internet connection and try again.' };
+    }
+    if (!res.ok) {
+      const fallback = res.status === 401 ? 'Your sign-in has expired, so nothing was assigned. Please sign in again.'
+        : `The server could not assign the leads (error ${res.status}). Nothing was assigned.`;
+      return { success: false, assigned: 0, error: await readErrorDetail(res, fallback) };
+    }
+    const body = await res.json();
+    if (requestId) setLeadRequests(prev => prev.filter(r => r.id !== requestId));
+    syncControlRef.current?.pullNow();
+    return { success: true, ...body };
+  };
+
+  const fulfillLeadRequest = async (requestId, quantity, targetUserId, language) => {
+    const reqQty = parseInt(quantity, 10) || 0;
+    if (!targetUserId || !language || reqQty <= 0) {
+      return { assigned: 0, requested: reqQty, error: 'Pick a user and a quantity first.' };
+    }
+    // As many as are free, up to the request (the server re-checks under its lock)
+    const langKey = language.trim().toLowerCase();
+    const free = leads.reduce((n, l) => n + (isUnassignedLead(l) && (langKey === 'all' || (l.language || '').trim().toLowerCase() === langKey) ? 1 : 0), 0);
+    const qty = Math.min(reqQty, free);
+    if (qty <= 0) return { assigned: 0, requested: reqQty, error: `There are no unassigned ${language} leads left.` };
+    const result = await allocateLeadsByLanguage(language, qty, targetUserId, { requestId });
+    return { assigned: result.success ? result.assigned : 0, requested: reqQty, error: result.success ? undefined : result.error };
   };
 
   const discardLeadRequest = (requestId) => {
@@ -3880,6 +3930,8 @@ export const CRMProvider = ({ children }) => {
       assignLeadsByLanguage,
       submitLeadRequest,
       fulfillLeadRequest,
+      allocateLeadsByLanguage,
+      syncProblem,
       discardLeadRequest,
       deleteAssignmentFiles,
       reassignAssignmentFile,

@@ -115,7 +115,8 @@ const readHash = () => {
 const AppContent = () => {
   const {
     authToken, currentUser, simulatedRole, hasPermission, rolePermissions, triggerEKycAndESign, sales,
-    loginDisclaimer, loginDisclaimerPending, loginDisclaimerReady, acknowledgeLoginDisclaimer, handleLogout, companyProfile
+    loginDisclaimer, loginDisclaimerPending, loginDisclaimerReady, acknowledgeLoginDisclaimer, handleLogout, companyProfile,
+    syncProblem
   } = useCRM();
   const { showToast } = useToast();
   // SaaS kill switch: when the vendor suspends this deployment, lock the app for everyone but the
@@ -351,6 +352,15 @@ const AppContent = () => {
           onOpenESignModal={openLeegalityForSale}
         />
         <main className="page-body">
+          {/* Never let a change look saved when it is not: shown while this browser cannot load from or save to the server */}
+          {syncProblem && (
+            <div role="status" aria-live="polite" style={{
+              margin: '0 0 12px', padding: '10px 14px', borderRadius: '8px', fontSize: '0.85rem', fontWeight: 600,
+              background: 'rgba(245, 158, 11, 0.12)', border: '1px solid rgba(245, 158, 11, 0.45)', color: '#b45309',
+            }}>
+              {syncProblem}
+            </div>
+          )}
           <ErrorBoundary key={activeTab}>
             <Suspense fallback={<ScreenLoading />}>
               {renderTabContent()}
