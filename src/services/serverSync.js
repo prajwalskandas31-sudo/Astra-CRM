@@ -96,6 +96,8 @@ const fromDocs = (spec, docs) => {
  *   keepWhenServerEmpty: config with built-in defaults; kept (and published by a Super Admin) until the server has some
  *   importLocal: on a brand-new server, the Super Admin's browser uploads the records it held locally
  *   defaultIds: demo records that are never uploaded; defaults (maps): values for keys the server lacks
+ *   skipPool: leave the records with no owner (the unassigned lead pool, 100,000+ after a bulk upload) on the
+ *     server; screens read their counts from /api/leads/pool instead
  * @param options {enabled, token, isSuperAdmin, onRejected(name, rejections), controlRef}
  *   controlRef.current is set to {pullNow()} so a screen can fetch a server-side change right away
  * @returns {loaded, problem}: loaded once the first full download is applied; problem is a short text while
@@ -128,6 +130,7 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
   };
   const names = Object.keys(collections);
   const namesKey = names.join(',');
+  const skipPoolKey = names.filter(n => collections[n].skipPool).join(',');
 
   const headers = () => ({ 'Content-Type': 'application/json', Authorization: `Bearer ${optsRef.current.token}` });
 
@@ -162,12 +165,15 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
 
       if (body.full) {
         const serverDocs = change.items || [];
-        if (serverDocs.length === 0 && spec.keepWhenServerEmpty) {
+        // Records the server kept back (the unassigned pool) mean the collection is NOT empty on the server: never
+        // treat it as a brand-new server and upload this browser's own old copy
+        const serverEmpty = serverDocs.length === 0 && !change.hidden;
+        if (serverEmpty && spec.keepWhenServerEmpty) {
           // Nothing shared yet: keep this browser's defaults; a Super Admin publishes them below
           baseline.clear();
           return;
         }
-        if (serverDocs.length === 0 && spec.importLocal && optsRef.current.isSuperAdmin && !resetOnServer) {
+        if (serverEmpty && spec.importLocal && optsRef.current.isSuperAdmin && !resetOnServer) {
           // First start on the server: the Super Admin's browser uploads what it held locally
           baseline.clear();
           if (spec.defaultIds) {
@@ -228,7 +234,8 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
     s.pulling = true;
     try {
       const since = full ? 0 : s.cursor;
-      const res = await fetch(`${API_BASE_URL}/sync?collections=${encodeURIComponent(namesKey)}&since=${since}`, { headers: headers() });
+      const skip = skipPoolKey ? `&skipPool=${encodeURIComponent(skipPoolKey)}` : '';
+      const res = await fetch(`${API_BASE_URL}/sync?collections=${encodeURIComponent(namesKey)}&since=${since}${skip}`, { headers: headers() });
       if (!res.ok) { health.current.pullFailures += 1; return; }
       const body = await res.json();
       health.current.pullFailures = 0;

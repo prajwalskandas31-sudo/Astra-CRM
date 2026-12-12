@@ -33,9 +33,13 @@ export const LeadUploadModule = () => {
     currentUser,
     hasPermission,
     users = [], 
-    masterRecords = [], 
     addMasterRecords, 
-    allocateLeadsByLanguage
+    allocateLeadsByLanguage,
+    leadPool,
+    watchLeadPool,
+    uploadBulkLeads,
+    fetchMasterRecords,
+    phoneAlreadyKnown
   } = useCRM();
   
   const { showToast } = useToast();
@@ -67,7 +71,30 @@ export const LeadUploadModule = () => {
   const [assignQty, setAssignQty] = useState('10');
   const [allocating, setAllocating] = useState(false);
   // One pass over the leads per change; the page's counts read from it
-  const leadIndex = useMemo(() => buildLeadIndex(leads), [leads]);
+  // Unassigned leads stay on the server (100,000+ after a dump): their counts come from leadPool
+  const leadIndex = useMemo(() => buildLeadIndex(leads, leadPool), [leads, leadPool]);
+  useEffect(() => watchLeadPool(), []);
+  const [uploading, setUploading] = useState(null);   // {done, total} while a bulk upload is being sent
+
+  // Master Data: read from the server a page at a time (57,000+ records), searched there
+  const MASTER_PAGE = 100;
+  const [masterPage, setMasterPage] = useState({ items: [], total: 0, all: 0, loading: false, error: '' });
+  const [masterReload, setMasterReload] = useState(0);
+  const loadMaster = async (offset, append) => {
+    setMasterPage(prev => ({ ...prev, loading: true, error: '' }));
+    try {
+      const body = await fetchMasterRecords({ q: masterSearch.trim(), offset, limit: MASTER_PAGE });
+      setMasterPage(prev => ({ items: append ? [...prev.items, ...(body.items || [])] : (body.items || []),
+        total: body.total || 0, all: body.all || 0, loading: false, error: '' }));
+    } catch (err) {
+      setMasterPage(prev => ({ ...prev, loading: false, error: err.message || 'Could not load Master Data.' }));
+    }
+  };
+  useEffect(() => {
+    if (!canBulkUpload && !canViewReports) return undefined;
+    const t = setTimeout(() => loadMaster(0, false), 300);
+    return () => clearTimeout(t);
+  }, [masterSearch, masterReload]);
   const [assignTargetUserId, setAssignTargetUserId] = useState(() => {
     const activeExec = (users || []).find(u => u.status === 'Active' && u.role === 'Executive');
     const firstActive = (users || []).find(u => u.status === 'Active');
@@ -99,7 +126,7 @@ export const LeadUploadModule = () => {
   // ==========================================
   // HANDLER: Data Record Upload (Super Admin)
   // ==========================================
-  const handleMasterUpload = (e) => {
+  const handleMasterUpload = async (e) => {
     e.preventDefault();
     setMasterError('');
 
@@ -141,9 +168,16 @@ export const LeadUploadModule = () => {
       return;
     }
 
-    addMasterRecords(newRecords);
-    showToast(`Master Data Database updated with ${newRecords.length} reference records.`, 'success');
+    try {
+      await addMasterRecords(newRecords);
+    } catch (err) {
+      setMasterError(err.message);
+      showToast(err.message, 'error');
+      return;
+    }
+    showToast(`Master Data Database updated with ${newRecords.length.toLocaleString()} reference records.`, 'success');
     setMasterInputText('');
+    setMasterReload(n => n + 1);
   };
 
   // ==========================================
@@ -184,7 +218,7 @@ export const LeadUploadModule = () => {
   // ==========================================
   // HANDLER: Bulk Upload (Super Admin)
   // ==========================================
-  const handleBulkUploadSubmit = (e) => {
+  const handleBulkUploadSubmit = async (e) => {
     e.preventDefault();
     setBulkError('');
 
@@ -208,32 +242,21 @@ export const LeadUploadModule = () => {
       return;
     }
 
-    const successful = [];
-    const duplicates = [];
-    const failed = [];
-
-    // Normalize phone helper for comparison
-    const normPhone = (p) => String(p ?? '').replace(/[^0-9]/g, '');
-
-    // Every known number, cleaned once. Checking each row against the whole lead / master lists froze the page
-    // on big files (rows x tens of thousands of leads); a Set lookup per row keeps it instant.
-    const masterPhones = new Set(masterRecords.map(m => normPhone(m.phone)));
-    const leadPhones = new Set(leads.map(l => normPhone(l.phone)));
-    const filePhones = new Set();
-
     // Determine active source file name from bulk upload block
     const activeBulkFileName = excelFileName || csvFileName || `Bulk_Upload_${new Date().toISOString().split('T')[0]}.csv`;
     try {
       localStorage.setItem('crm_last_bulk_upload_filename', activeBulkFileName);
     } catch (e) {}
 
+    // Rows missing a number or language fail here; the duplicate check (against every lead and Master Data record)
+    // runs on the server, which holds the 100,000+ unassigned leads this browser no longer downloads
+    const failed = [];
+    const toSend = [];
     for (let i = 1; i < lines.length; i++) {
       const parts = parseCsvLine(lines[i]);
       const name = parts[0] || ''; // NAME is optional
       const phone = parts[1];
       const lang = parts[2];
-
-      // Failed row check: phone and language are required; name is optional
       if (!phone || !lang) {
         failed.push({
           row: i,
@@ -244,40 +267,27 @@ export const LeadUploadModule = () => {
         });
         continue;
       }
-
-      // Duplicate check against central Master Data database & current leads
-      const cleanP = normPhone(phone);
-      const isDupInMaster = masterPhones.has(cleanP);
-      const isDupInLeads = leadPhones.has(cleanP);
-      const isDupInFile = filePhones.has(cleanP);
-
-      if (isDupInMaster || isDupInLeads || isDupInFile) {
-        duplicates.push({
-          contactPerson: name,
-          phone: phone,
-          language: lang,
-          reason: isDupInMaster ? 'Matched Master Data Record' : isDupInLeads ? 'Matched Existing Lead' : 'Repeated in This File'
-        });
-      } else {
-        filePhones.add(cleanP);
-        successful.push({
-          contactPerson: name,
-          phone: phone,
-          language: lang,
-          assignedToId: null, // Default unassigned for language-based assignment engine
-          assignedToName: 'Unassigned',
-          sourceFileName: activeBulkFileName,
-          sourceFile: activeBulkFileName,
-          batchName: activeBulkFileName
-        });
-      }
+      toSend.push({ row: i, contactPerson: name, phone, language: lang });
     }
 
-    // Process successful leads into database and update master database
-    if (successful.length > 0) {
-      addBulkLeads(successful, activeBulkFileName);
-      addMasterRecords(successful.map(s => ({ contactPerson: s.contactPerson, phone: s.phone, language: s.language })));
+    setUploading({ done: 0, total: toSend.length });
+    let outcome;
+    try {
+      outcome = await uploadBulkLeads(toSend.map(({ contactPerson, phone, language }) => ({ contactPerson, phone, language })),
+        activeBulkFileName, (done, total) => setUploading({ done, total }));
+    } finally {
+      setUploading(null);
+      setMasterReload(n => n + 1);   // added numbers also became Master Data records
     }
+    const successful = [];
+    const duplicates = [];
+    (outcome.results || []).forEach((r, idx) => {
+      const row = toSend[idx];
+      const entry = { contactPerson: row.contactPerson, phone: row.phone, language: row.language };
+      if (r.status === 'added') successful.push({ ...entry, assignedToName: 'Unassigned', sourceFileName: activeBulkFileName });
+      else if (r.status === 'duplicate') duplicates.push({ ...entry, reason: r.reason });
+      else failed.push({ row: row.row, contactPerson: row.contactPerson || '[No Name]', phone: row.phone, language: row.language, reason: r.reason });
+    });
 
     setUploadResult({
       successCount: successful.length,
@@ -289,7 +299,12 @@ export const LeadUploadModule = () => {
       failed
     });
 
-    showToast(`Bulk Upload complete! ${successful.length} New Leads added with default disposition [New Lead].`, 'success');
+    if (outcome.error) {
+      setBulkError(outcome.error);
+      showToast(outcome.error, 'error');
+      return;
+    }
+    showToast(`Bulk Upload complete! ${successful.length.toLocaleString()} New Leads added with default disposition [New Lead].`, 'success');
   };
 
   // CSV Export Helper
@@ -309,18 +324,21 @@ export const LeadUploadModule = () => {
   // ==========================================
   // HANDLER: Single Upload Form (All Users)
   // ==========================================
-  const handleSingleSubmit = (e) => {
+  const handleSingleSubmit = async (e) => {
     e.preventDefault();
     if (!singleForm.phone) {
       showToast('Contact Number is required.', 'warning');
       return;
     }
 
-    const normPhone = (p) => p.replace(/[^0-9]/g, '');
-    const cleanP = normPhone(singleForm.phone);
-
-    // Duplicate check against central Master Data records
-    const isDuplicate = masterRecords.some(m => normPhone(m.phone) === cleanP) || leads.some(l => normPhone(l.phone) === cleanP);
+    // Duplicate check against every lead and Master Data record (on the server, which holds them all)
+    let isDuplicate;
+    try {
+      isDuplicate = await phoneAlreadyKnown(singleForm.phone);
+    } catch (err) {
+      showToast(err.message || 'Could not check the number. Try again.', 'error');
+      return;
+    }
     if (isDuplicate) {
       showToast('Lead already exists, please contact Super Admin.', 'error');
       return;
@@ -338,7 +356,8 @@ export const LeadUploadModule = () => {
     });
 
     // Sync into central master database
-    addMasterRecords([{ contactPerson: singleForm.contactPerson, phone: singleForm.phone, language: singleForm.language }]);
+    addMasterRecords([{ contactPerson: singleForm.contactPerson || singleForm.phone, phone: singleForm.phone, language: singleForm.language }])
+      .catch(err => showToast(`The lead was added, but its Master Data record was not: ${err.message}`, 'warning'));
 
     showToast(`Lead '${singleForm.contactPerson}' uploaded successfully with default disposition [New Lead].`, 'success');
     setSingleForm({
@@ -485,7 +504,7 @@ export const LeadUploadModule = () => {
                   <td><strong>${esc(l.language)}</strong></td>
                   <td><span class="badge">${l.unassignedCount} Leads</span></td>
                   <td>${l.totalCount}</td>
-                  <td>${leads.length > 0 ? ((l.totalCount / leads.length) * 100).toFixed(1) + '%' : '0%'}</td>
+                  <td>${leadIndex.totalLeads > 0 ? ((l.totalCount / leadIndex.totalLeads) * 100).toFixed(1) + '%' : '0%'}</td>
                 </tr>
               `).join('')}
             </tbody>
@@ -512,7 +531,7 @@ export const LeadUploadModule = () => {
                   <td>${esc(u.user.role)}</td>
                   <td><span class="badge" style="background: #dbeafe; color: #1d4ed8;">${u.newLeadCount} New Leads</span></td>
                   <td>${u.totalLeadCount}</td>
-                  <td>${leads.length > 0 ? ((u.totalLeadCount / leads.length) * 100).toFixed(1) + '%' : '0%'}</td>
+                  <td>${leadIndex.totalLeads > 0 ? ((u.totalLeadCount / leadIndex.totalLeads) * 100).toFixed(1) + '%' : '0%'}</td>
                 </tr>
               `).join('')}
             </tbody>
@@ -535,11 +554,6 @@ export const LeadUploadModule = () => {
     showToast('The PDF report opened in a new window, ready to print or save.', 'success');
   };
 
-  const filteredMasterRecords = masterRecords.filter(m => 
-    m.contactPerson.toLowerCase().includes(masterSearch.toLowerCase()) ||
-    m.phone.includes(masterSearch) ||
-    m.language.toLowerCase().includes(masterSearch.toLowerCase())
-  );
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -611,7 +625,7 @@ export const LeadUploadModule = () => {
               </p>
             </div>
             <span className="badge badge-active" style={{ fontSize: '0.78rem' }}>
-              {masterRecords.length} Reference Records Active
+              {masterPage.all.toLocaleString()} Reference Records Active
             </span>
           </div>
 
@@ -650,7 +664,7 @@ export const LeadUploadModule = () => {
           {/* Master Records Central Table */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
             <h4 style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', margin: 0 }}>
-              Central Reference Database Records ({filteredMasterRecords.length})
+              Central Reference Database Records ({masterSearch.trim() ? `${masterPage.total.toLocaleString()} of ${masterPage.all.toLocaleString()}` : masterPage.all.toLocaleString()})
             </h4>
             <div style={{ position: 'relative', width: '220px' }}>
               <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
@@ -676,8 +690,8 @@ export const LeadUploadModule = () => {
                 </tr>
               </thead>
               <tbody>
-                {filteredMasterRecords.map((m, idx) => (
-                  <tr key={idx}>
+                {masterPage.items.map((m, idx) => (
+                  <tr key={m.id || idx}>
                     <td style={{ color: 'var(--text-muted)' }}>{idx + 1}</td>
                     <td style={{ fontWeight: 600 }}>{m.contactPerson}</td>
                     <td>{m.phone}</td>
@@ -685,8 +699,20 @@ export const LeadUploadModule = () => {
                     <td><span className="badge badge-active"><CheckCircle size={10} /> Central Reference</span></td>
                   </tr>
                 ))}
+                {!masterPage.loading && masterPage.items.length === 0 && (
+                  <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>{masterSearch.trim() ? 'No record matches the search.' : 'No Master Data records yet.'}</td></tr>
+                )}
               </tbody>
             </table>
+          </div>
+          {masterPage.error && <div role="alert" style={{ color: '#ef4444', fontSize: '0.8rem', marginTop: '8px' }}>{masterPage.error}</div>}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+            <span>Showing {masterPage.items.length.toLocaleString()} of {masterPage.total.toLocaleString()}</span>
+            {masterPage.items.length < masterPage.total && (
+              <button type="button" className="btn btn-sm btn-secondary" disabled={masterPage.loading} onClick={() => loadMaster(masterPage.items.length, true)}>
+                {masterPage.loading ? 'Loading…' : `Show ${Math.min(MASTER_PAGE, masterPage.total - masterPage.items.length)} more`}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -786,8 +812,8 @@ export const LeadUploadModule = () => {
               </div>
 
               <div style={{ display: 'flex', gap: '10px' }}>
-                <button type="submit" className="btn-primary">
-                  Process Bulk Upload Sheet
+                <button type="submit" className="btn-primary" disabled={!!uploading}>
+                  {uploading ? `Uploading… ${uploading.done.toLocaleString()} of ${uploading.total.toLocaleString()} rows` : 'Process Bulk Upload Sheet'}
                 </button>
               </div>
             </form>
@@ -1208,7 +1234,7 @@ export const LeadUploadModule = () => {
                 <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>
                   Master Database Reference Records
                 </span>
-                <h2 style={{ color: '#10b981', margin: '6px 0 0 0', fontSize: '1.6rem' }}>{masterRecords.length}</h2>
+                <h2 style={{ color: '#10b981', margin: '6px 0 0 0', fontSize: '1.6rem' }}>{masterPage.all.toLocaleString()}</h2>
                 <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Central duplicate prevention pool</span>
               </div>
             </div>
@@ -1244,7 +1270,7 @@ export const LeadUploadModule = () => {
                       </td>
                       <td>{lb.totalCount} Leads</td>
                       <td>
-                        {leads.length > 0 ? ((lb.totalCount / leads.length) * 100).toFixed(1) + '%' : '0%'}
+                        {leadIndex.totalLeads > 0 ? ((lb.totalCount / leadIndex.totalLeads) * 100).toFixed(1) + '%' : '0%'}
                       </td>
                     </tr>
                   ))}
@@ -1285,7 +1311,7 @@ export const LeadUploadModule = () => {
                       </td>
                       <td>{uc.totalLeadCount}</td>
                       <td>
-                        {leads.length > 0 ? ((uc.totalLeadCount / leads.length) * 100).toFixed(1) + '%' : '0%'}
+                        {leadIndex.totalLeads > 0 ? ((uc.totalLeadCount / leadIndex.totalLeads) * 100).toFixed(1) + '%' : '0%'}
                       </td>
                     </tr>
                   ))}

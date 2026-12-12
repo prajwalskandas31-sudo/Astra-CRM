@@ -68,6 +68,21 @@ export const uploadedFilesInRange = (leads = [], startDate = '', endDate = '') =
   return [...files.values()].sort((a, b) => (b.lastDay || '').localeCompare(a.lastDay || '') || a.name.localeCompare(b.name));
 };
 
+/** Adds the server-side pool's leads ([{name, day, count}]) to the browser's file list, within the date range. */
+export const mergePoolFiles = (files, poolFiles = [], startDate = '', endDate = '') => {
+  const byName = new Map(files.map(f => [f.name, { ...f }]));
+  poolFiles.forEach(({ name, day, count }) => {
+    if (!name) return;
+    if ((startDate || endDate) && (!day || (startDate && day < startDate) || (endDate && day > endDate))) return;
+    const f = byName.get(name) || { name, count: 0, firstDay: '', lastDay: '' };
+    f.count += count;
+    if (day && (!f.firstDay || day < f.firstDay)) f.firstDay = day;
+    if (day && (!f.lastDay || day > f.lastDay)) f.lastDay = day;
+    byName.set(name, f);
+  });
+  return [...byName.values()].sort((a, b) => (b.lastDay || '').localeCompare(a.lastDay || '') || a.name.localeCompare(b.name));
+};
+
 export const LeadSummarySuperAdmin = () => {
   const {
     simulatedRole,
@@ -85,7 +100,11 @@ export const LeadSummarySuperAdmin = () => {
     reassignAssignmentFile,
     granularReassignLeads,
     granularDeleteLeads,
-    allocateLeadsByLanguage
+    allocateLeadsByLanguage,
+    leadPool,
+    watchLeadPool,
+    fetchPoolFiles,
+    fetchPoolFileLeads
   } = useCRM();
 
   const { addToast } = useToast();
@@ -129,7 +148,9 @@ export const LeadSummarySuperAdmin = () => {
 
   // One pass over the leads whenever they change; every count on this page reads from it (the old per-user and
   // per-batch scans of all leads made each keystroke take seconds with 50,000+ leads)
-  const leadIndex = useMemo(() => buildLeadIndex(leads), [leads]);
+  // Unassigned leads stay on the server (100,000+ after a dump): their counts come from leadPool
+  const leadIndex = useMemo(() => buildLeadIndex(leads, leadPool), [leads, leadPool]);
+  useEffect(() => watchLeadPool(), []);
   const [allocating, setAllocating] = useState(false);
 
   const languagesList = ['English', 'Hindi', 'Kannada', 'Tamil', 'Telugu', 'Marathi', 'Malayalam', 'Bengali'];
@@ -221,9 +242,16 @@ export const LeadSummarySuperAdmin = () => {
     return Array.from(langs);
   }, [leads]);
 
+  // The pool's leads per file and day, from the server (refetched whenever the pool changes)
+  const [poolFiles, setPoolFiles] = useState([]);
+  useEffect(() => {
+    let live = true;
+    fetchPoolFiles().then(files => { if (live) setPoolFiles(files); }).catch(() => {});
+    return () => { live = false; };
+  }, [leadPool.total, leadPool.newLeads]);
   const uploadedFiles = useMemo(
-    () => uploadedFilesInRange(leads, startDateFilter, endDateFilter),
-    [leads, startDateFilter, endDateFilter]
+    () => mergePoolFiles(uploadedFilesInRange(leads, startDateFilter, endDateFilter), poolFiles, startDateFilter, endDateFilter),
+    [leads, poolFiles, startDateFilter, endDateFilter]
   );
 
   // A file picked earlier but no longer in the list (dates changed, file deleted) is let go
@@ -290,12 +318,44 @@ export const LeadSummarySuperAdmin = () => {
     });
   }, [assignmentInstances, leads, selectedFileFilter]);
 
+  // The chosen file's unassigned leads come from the server a page at a time; its assigned leads are this
+  // browser's. The table lists the assigned ones first, then the unassigned ones.
+  const [poolPage, setPoolPage] = useState({ items: [], total: 0, loading: false, error: '' });
+  const [poolReload, setPoolReload] = useState(0);
+  const poolQuery = useMemo(() => (selectedFileFilter === 'ALL' || selectedUserFilter !== 'ALL') ? null : {
+    file: selectedFileFilter, start: startDateFilter, end: endDateFilter,
+    language: selectedLanguageFilter, disposition: selectedDispositionFilter, q: searchQuery.trim(),
+  }, [selectedFileFilter, selectedUserFilter, startDateFilter, endDateFilter, selectedLanguageFilter, selectedDispositionFilter, searchQuery]);
+  const localCount = filteredLeads.length;
+  useEffect(() => {
+    if (!poolQuery) { setPoolPage({ items: [], total: 0, loading: false, error: '' }); return undefined; }
+    let live = true;
+    const start = (currentPage - 1) * pageSize;
+    const offset = Math.max(0, start - localCount);
+    const limit = Math.min(pageSize, start + pageSize - localCount);
+    setPoolPage(prev => ({ ...prev, loading: true, error: '' }));
+    const t = setTimeout(() => {
+      fetchPoolFileLeads({ ...poolQuery, offset, limit: Math.max(1, limit) })
+        .then(body => { if (live) setPoolPage({ items: limit > 0 ? (body.items || []) : [], total: body.total || 0, loading: false, error: '' }); })
+        .catch(err => { if (live) setPoolPage({ items: [], total: 0, loading: false, error: err.message || 'Could not load the unassigned leads.' }); });
+    }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [poolQuery, currentPage, pageSize, localCount, poolReload, leadPool.total]);
+
   // Paginated Leads
-  const totalPages = Math.ceil(filteredLeads.length / pageSize) || 1;
+  const fileLeadTotal = localCount + poolPage.total;
+  const totalPages = Math.ceil(fileLeadTotal / pageSize) || 1;
   const paginatedLeads = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
-    return filteredLeads.slice(start, start + pageSize);
-  }, [filteredLeads, currentPage, pageSize]);
+    return [...filteredLeads.slice(start, start + pageSize), ...poolPage.items].slice(0, pageSize);
+  }, [filteredLeads, currentPage, pageSize, poolPage.items]);
+  // "Select all": this browser's leads of the file and every matching unassigned one on the server
+  const allFileLeadIds = async () => {
+    const local = filteredLeads.map(l => l.id);
+    if (!poolQuery) return local;
+    const body = await fetchPoolFileLeads({ ...poolQuery, idsOnly: true });
+    return [...local, ...(body.ids || [])];
+  };
 
   // Handle Instance Checkbox selection
   const toggleInstanceSelection = (instId) => {
@@ -369,22 +429,28 @@ export const LeadSummarySuperAdmin = () => {
     );
   };
 
-  const handleGranularReassign = () => {
+  const handleGranularReassign = async () => {
     if (selectedGranularLeadIds.length === 0 || !granularTargetUserId) return;
-    granularReassignLeads(selectedGranularLeadIds, granularTargetUserId);
     const targetUser = users.find(u => u.id === granularTargetUserId);
-    addToast(`Reassigned ${selectedGranularLeadIds.length} lead(s) to ${targetUser?.name}`, 'success');
+    const count = selectedGranularLeadIds.length;
+    setShowGranularReassignModal(false);
+    const result = await granularReassignLeads(selectedGranularLeadIds, granularTargetUserId);
+    if (result?.error) addToast(result.error, 'error');
+    else addToast(`Reassigned ${count} lead(s) to ${targetUser?.name}`, 'success');
     setSelectedGranularLeadIds([]);
     setPickedLeadIds([]);
-    setShowGranularReassignModal(false);
+    setPoolReload(n => n + 1);
   };
 
   const handleGranularDelete = async () => {
     if (selectedGranularLeadIds.length === 0) return;
-    if (await confirmAsync(`Permanently delete ${selectedGranularLeadIds.length} selected lead(s)?`, { danger: true, confirmLabel: 'Delete' })) {
-      granularDeleteLeads(selectedGranularLeadIds);
-      addToast(`Deleted ${selectedGranularLeadIds.length} lead(s)`, 'success');
+    const count = selectedGranularLeadIds.length;
+    if (await confirmAsync(`Permanently delete ${count} selected lead(s)?`, { danger: true, confirmLabel: 'Delete' })) {
+      const result = await granularDeleteLeads(selectedGranularLeadIds);
+      if (result?.error) addToast(result.error, 'error');
+      else addToast(`Deleted ${count} lead(s)`, 'success');
       setSelectedGranularLeadIds([]);
+      setPoolReload(n => n + 1);
     }
   };
 
@@ -1005,7 +1071,10 @@ export const LeadSummarySuperAdmin = () => {
         {selectedFileFilter !== 'ALL' && (
           <FileLeadsPanel
             fileName={selectedFileFilter}
-            leads={filteredLeads}
+            total={fileLeadTotal}
+            loading={poolPage.loading}
+            error={poolPage.error}
+            allIds={allFileLeadIds}
             pageLeads={paginatedLeads}
             page={currentPage}
             totalPages={totalPages}
@@ -1016,10 +1085,13 @@ export const LeadSummarySuperAdmin = () => {
             onReassign={() => { setSelectedGranularLeadIds(pickedLeadIds); setGranularTargetUserId(''); setShowGranularReassignModal(true); }}
             onDelete={async () => {
               if (!pickedLeadIds.length) return;
-              if (await confirmAsync(`Permanently delete ${pickedLeadIds.length} selected lead(s) from '${selectedFileFilter}'?`, { danger: true, confirmLabel: 'Delete' })) {
-                granularDeleteLeads(pickedLeadIds);
-                addToast(`Deleted ${pickedLeadIds.length} lead(s)`, 'success');
+              const count = pickedLeadIds.length;
+              if (await confirmAsync(`Permanently delete ${count} selected lead(s) from '${selectedFileFilter}'?`, { danger: true, confirmLabel: 'Delete' })) {
+                const result = await granularDeleteLeads(pickedLeadIds);
+                if (result?.error) addToast(result.error, 'error');
+                else addToast(`Deleted ${count} lead(s)`, 'success');
                 setPickedLeadIds([]);
+                setPoolReload(n => n + 1);
               }
             }}
             onClear={() => setSelectedFileFilter('ALL')}
@@ -1509,10 +1581,17 @@ export const LeadSummarySuperAdmin = () => {
 };
 
 /** The leads of one uploaded file (within the chosen dates): view them, tick some or all, reassign or delete. */
-const FileLeadsPanel = ({ fileName, leads, pageLeads, page, totalPages, setPage, dateRange, picked, setPicked, onReassign, onDelete, onClear }) => {
+const FileLeadsPanel = ({ fileName, total, loading, error, allIds, pageLeads, page, totalPages, setPage, dateRange, picked, setPicked, onReassign, onDelete, onClear }) => {
   const [from, to] = dateRange;
-  const allPicked = leads.length > 0 && leads.every(l => picked.includes(l.id));
+  const [selecting, setSelecting] = useState(false);
+  const pickedSet = useMemo(() => new Set(picked), [picked]);
+  const allPicked = total > 0 && picked.length >= total;
   const toggle = (id) => setPicked(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  const toggleAll = async () => {
+    if (allPicked) { setPicked([]); return; }
+    setSelecting(true);
+    try { setPicked(await allIds()); } catch { /* the error line below says why */ } finally { setSelecting(false); }
+  };
   const th = { fontSize: '0.68rem', letterSpacing: '0.07em', textTransform: 'uppercase', fontWeight: 700, color: 'var(--text-muted)', padding: '0.6rem 0.75rem', whiteSpace: 'nowrap' };
   const td = { padding: '0.6rem 0.75rem', fontSize: '0.8rem', verticalAlign: 'middle' };
   return (
@@ -1522,13 +1601,14 @@ const FileLeadsPanel = ({ fileName, leads, pageLeads, page, totalPages, setPage,
           <FileSpreadsheet size={15} style={{ color: '#818cf8', flexShrink: 0 }} />
           <strong style={{ fontSize: '0.86rem', color: 'var(--text-main)', overflowWrap: 'anywhere' }}>{fileName}</strong>
           <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-            {leads.length} lead{leads.length === 1 ? '' : 's'}{from || to ? ` uploaded ${from || 'from the start'} to ${to || 'today'}` : ''}
+            {total.toLocaleString()} lead{total === 1 ? '' : 's'}{from || to ? ` uploaded ${from || 'from the start'} to ${to || 'today'}` : ''}
+            {loading ? ' · loading…' : ''}
           </span>
           {picked.length > 0 && <span className="badge badge-purple">{picked.length} selected</span>}
         </div>
         <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
-          <button type="button" className="btn btn-sm btn-secondary" disabled={!leads.length} onClick={() => setPicked(allPicked ? [] : leads.map(l => l.id))} style={{ fontSize: '0.76rem' }}>
-            {allPicked ? 'Clear selection' : `Select all ${leads.length}`}
+          <button type="button" className="btn btn-sm btn-secondary" disabled={!total || selecting} onClick={toggleAll} style={{ fontSize: '0.76rem' }}>
+            {allPicked ? 'Clear selection' : selecting ? 'Selecting…' : `Select all ${total.toLocaleString()}`}
           </button>
           <button type="button" className="btn btn-sm btn-primary" disabled={!picked.length} onClick={onReassign} style={{ fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
             <UserCheck size={13} /> Reassign Selected
@@ -1541,12 +1621,13 @@ const FileLeadsPanel = ({ fileName, leads, pageLeads, page, totalPages, setPage,
           </button>
         </div>
       </div>
+      {error && <div role="alert" style={{ fontSize: '0.78rem', color: '#ef4444' }}>{error}</div>}
       <div className="table-container">
         <table className="table" style={{ fontSize: '0.82rem' }}>
           <thead>
             <tr>
               <th style={{ ...th, width: '40px', textAlign: 'center' }}>
-                <input type="checkbox" checked={allPicked} onChange={() => setPicked(allPicked ? [] : leads.map(l => l.id))} aria-label="Select every lead of this file" />
+                <input type="checkbox" checked={allPicked} disabled={selecting} onChange={toggleAll} aria-label="Select every lead of this file" />
               </th>
               <th style={th}>Lead</th>
               <th style={th}>Phone</th>
@@ -1560,9 +1641,9 @@ const FileLeadsPanel = ({ fileName, leads, pageLeads, page, totalPages, setPage,
             {pageLeads.length === 0 ? (
               <tr><td colSpan={7} style={{ ...td, textAlign: 'center', color: 'var(--text-muted)', padding: '1.25rem' }}>No lead of this file matches the filters.</td></tr>
             ) : pageLeads.map(l => (
-              <tr key={l.id} style={{ background: picked.includes(l.id) ? 'rgba(110, 86, 207, 0.08)' : 'transparent' }}>
+              <tr key={l.id} style={{ background: pickedSet.has(l.id) ? 'rgba(110, 86, 207, 0.08)' : 'transparent' }}>
                 <td style={{ ...td, textAlign: 'center' }}>
-                  <input type="checkbox" checked={picked.includes(l.id)} onChange={() => toggle(l.id)} aria-label={`Select ${l.contactPerson || l.clientName || l.id}`} />
+                  <input type="checkbox" checked={pickedSet.has(l.id)} onChange={() => toggle(l.id)} aria-label={`Select ${l.contactPerson || l.clientName || l.id}`} />
                 </td>
                 <td style={td}><div style={{ fontWeight: 600 }}>{l.contactPerson || l.clientName || '—'}</div><div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontFamily: 'monospace' }}>{l.id}</div></td>
                 <td style={td}>{l.phone || '—'}</td>

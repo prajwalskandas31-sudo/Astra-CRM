@@ -37,6 +37,7 @@ except ImportError:
     from auth import get_current_user, is_dev_owner, SECRET_KEY, ALGORITHM
 
 RETENTION_DAYS = 365
+BULK_CREATE_SUMMARY = 500   # this many new records in one write (a bulk upload) are logged as one entry
 MAX_VALUE_CHARS = 1500          # one old / new value in an entry
 MAX_CHANGES_CHARS = 40_000      # all of an entry's changes
 BIG_TEXT_CHARS = 4000           # longer strings are file contents / images: shown as their size
@@ -258,12 +259,30 @@ class _Listener:
 
     def written(self, conn, db, collection: str, changes: list) -> None:
         rows = []
+        created = [(rid, new) for rid, old, new in changes if old is None and new is not None]
+        if len(created) >= BULK_CREATE_SUMMARY and not _is_file_collection(collection) and collection != "kv":
+            # A bulk upload (100,000+ new leads): one entry per batch, not one per record. Each record keeps its
+            # own source (file, uploader); edits and deletes are still logged record by record below.
+            rows.append(self._bulk_entry(collection, created))
+            changes = [c for c in changes if not (c[1] is None and c[2] is not None)]
         for rid, old, new in changes:
             entry = self._entry(collection, rid, old, new)
             if entry is not None:
                 rows.append(entry)
         if rows:
             conn.cursor().executemany(db.sql(_INSERT), rows)
+
+    def _bulk_entry(self, collection, created):
+        files = {str(d.get("sourceFileName") or "") for _, d in created if isinstance(d, dict)} - {""}
+        source = f" from file '{next(iter(files))}'" if len(files) == 1 else (f" from {len(files)} files" if files else "")
+        ids = [rid for rid, _ in created]
+        details = [{"field": "records added", "new": len(ids)},
+                   {"field": "first record", "new": _label(_redact(created[0][1]), ids[0])},
+                   {"field": "ids", "new": _clip(", ".join(ids[:200]) + (f" … +{len(ids) - 200} more" if len(ids) > 200 else ""))}]
+        if files:
+            details.append({"field": "source files", "new": _clip(", ".join(sorted(files)))})
+        return _row("create", f"Added {len(ids):,} {collection} records in one batch{source}", collection=collection,
+                    record_id=ids[0], changes=_fit(details))
 
     def _entry(self, collection, rid, old, new):
         if collection == "kv":
