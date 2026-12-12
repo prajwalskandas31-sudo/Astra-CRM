@@ -1790,3 +1790,67 @@ input:-webkit-autofill:focus {
   margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 0.64rem; font-weight: 700;
   color: var(--status-danger); background: var(--status-danger-bg, rgba(239, 68, 68, 0.12));
 }
+
+/* Progress pop-up (src/components/ProgressPopup.jsx): long work shows what is happening and closes by itself */
+.progress-popup-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(10, 12, 20, 0.55);
+  animation: progressPopupFade 0.15s ease-out;
+}
+.progress-popup {
+  width: min(440px, 100%);
+  background-color: var(--bg-modal, var(--bg-card));
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md, 10px);
+  box-shadow: var(--shadow-lg);
+  padding: 20px 22px 18px;
+}
+.progress-popup-head { display: flex; align-items: center; gap: 10px; }
+.progress-popup-head h3 { margin: 0; font-size: 1rem; font-weight: 600; }
+.progress-popup-message { margin: 10px 0 14px; font-size: 0.88rem; line-height: 1.4; color: var(--text-secondary, var(--text-primary)); min-height: 1.2em; }
+.progress-popup-track {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--border-default);
+  overflow: hidden;
+}
+.progress-popup-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent, #6e56cf);
+  transition: width 0.3s ease;
+}
+.progress-popup-fill-done { background: #10b981; }
+.progress-popup-indeterminate .progress-popup-fill {
+  position: absolute;
+  width: 35%;
+  animation: progressPopupSlide 1.2s ease-in-out infinite;
+}
+.progress-popup-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.progress-popup-note { margin: 12px 0 0; font-size: 0.76rem; color: var(--text-muted); }
+.progress-popup-spin { color: var(--accent, #6e56cf); animation: progressPopupSpin 0.9s linear infinite; flex-shrink: 0; }
+@keyframes progressPopupSpin { to { transform: rotate(360deg); } }
+@keyframes progressPopupSlide { 0% { left: -35%; } 100% { left: 100%; } }
+@keyframes progressPopupFade { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .progress-popup-spin, .progress-popup-indeterminate .progress-popup-fill { animation-duration: 3s; }
+  .progress-popup-fill { transition: none; }
+}

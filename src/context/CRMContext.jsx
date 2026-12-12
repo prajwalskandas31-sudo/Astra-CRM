@@ -2561,7 +2561,7 @@ export const CRMProvider = ({ children }) => {
     return newLeadObj;
   };
 
-  const addMasterRecords = async (newRecords) => {
+  const addMasterRecords = async (newRecords, onProgress) => {
     if (!serverSyncActive) {
       setMasterRecords(prev => [...prev, ...newRecords.map(m => (m.id ? m : { ...m, id: uniqueId('mr') }))]);
       return { added: newRecords.length };
@@ -2572,6 +2572,7 @@ export const CRMProvider = ({ children }) => {
       const res = await fetch(`${API_BASE_URL}/master-records`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ rows }) });
       if (!res.ok) throw new Error(await readErrorDetail(res, `Could not save Master Data (error ${res.status}).`));
       added += (await res.json()).added || 0;
+      onProgress?.(Math.min(i + 5000, newRecords.length), newRecords.length);
     }
     return { added };
   };
@@ -3989,7 +3990,7 @@ export const CRMProvider = ({ children }) => {
     const local = new Set(leads.map(l => l.id));
     return ids.filter(id => !local.has(id));
   };
-  const sendPoolLeadChange = async (path, method, ids, extra = {}) => {
+  const sendPoolLeadChange = async (path, method, ids, extra = {}, onProgress) => {
     for (let i = 0; i < ids.length; i += 2000) {
       let res;
       try {
@@ -4000,13 +4001,14 @@ export const CRMProvider = ({ children }) => {
         return { error: `Could not reach the server after ${i.toLocaleString()} of ${ids.length.toLocaleString()} unassigned leads.` };
       }
       if (!res.ok) return { error: await readErrorDetail(res, `The server refused the change (error ${res.status}) after ${i.toLocaleString()} of ${ids.length.toLocaleString()} unassigned leads.`) };
+      onProgress?.(Math.min(i + 2000, ids.length), ids.length);
     }
     syncControlRef.current?.pullNow();
     refreshLeadPool();
     return {};
   };
 
-  const granularReassignLeads = async (leadIds, targetUserId) => {
+  const granularReassignLeads = async (leadIds, targetUserId, onProgress) => {
     const targetUser = users.find(u => u.id === targetUserId);
     if (!targetUser) return { error: 'That user was not found.' };
     const ids = Array.isArray(leadIds) ? leadIds : [leadIds];
@@ -4042,10 +4044,10 @@ export const CRMProvider = ({ children }) => {
       }
       return inst;
     }));
-    return pooled.length ? sendPoolLeadChange('granular-reassign', 'POST', pooled, { targetUserId }) : {};
+    return pooled.length ? sendPoolLeadChange('granular-reassign', 'POST', pooled, { targetUserId }, onProgress) : {};
   };
 
-  const granularDeleteLeads = async (leadIds) => {
+  const granularDeleteLeads = async (leadIds, onProgress) => {
     const ids = Array.isArray(leadIds) ? leadIds : [leadIds];
     const pooled = poolLeadIdsOf(ids);
     const idSet = new Set(ids);
@@ -4064,7 +4066,7 @@ export const CRMProvider = ({ children }) => {
       }
       return inst;
     }));
-    return pooled.length ? sendPoolLeadChange('granular-delete', 'DELETE', pooled) : {};
+    return pooled.length ? sendPoolLeadChange('granular-delete', 'DELETE', pooled, {}, onProgress) : {};
   };
 
   return (

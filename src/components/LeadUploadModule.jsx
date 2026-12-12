@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import * as XLSX from 'xlsx';
 import { useCRM } from '../context/CRMContext';
 import { useToast } from './ToastNotification';
+import { useProgress, nextPaint } from './ProgressPopup';
 import { 
   Upload, 
   FileSpreadsheet, 
@@ -23,6 +24,8 @@ import { buildLeadIndex, unassignedCountFor, assignedCountFor, totalCountFor, ne
 import { confirmAsync } from './ConfirmDialog';
 import { readLeadFile, isLeadFile, parseCsvLine, normalizeHeader, LEAD_FILE_ACCEPT } from '../lib/leadFile';
 
+const PREVIEW_ROWS = 50;   // rows of a loaded file shown in the text box
+
 export const LeadUploadModule = () => {
   const canDownload = useCanDownload();
   const { 
@@ -43,6 +46,7 @@ export const LeadUploadModule = () => {
   } = useCRM();
   
   const { showToast } = useToast();
+  const { startProgress } = useProgress();
 
   // Permission control: Driven by Super Admin permissions, not hardcoded role
   const canBulkUpload = hasPermission('lead-upload-bulk');
@@ -65,6 +69,12 @@ export const LeadUploadModule = () => {
   const [excelFileName, setExcelFileName] = useState('');
   const csvFileInputRef = React.useRef(null);
   const excelFileInputRef = React.useRef(null);
+  // A loaded file's full text is kept out of React state: a 100,000-row file inside the text box made every
+  // re-render of this screen (one every few seconds from the background sync) freeze the page for seconds.
+  // The box shows only its first rows; the whole file is what gets uploaded.
+  const loadedFileTextRef = React.useRef(null);
+  const [loadedFileRows, setLoadedFileRows] = useState(0);
+  const clearLoadedFile = () => { loadedFileTextRef.current = null; setLoadedFileRows(0); };
 
   // Dynamic Lead Assignment State (Block 1 Integration)
   const [assignLang, setAssignLang] = useState('Hindi');
@@ -168,12 +178,21 @@ export const LeadUploadModule = () => {
       return;
     }
 
+    const task = startProgress({
+      title: 'Saving Master Data',
+      message: `Saving ${newRecords.length.toLocaleString()} reference records to the server…`,
+      total: newRecords.length, unit: 'records',
+    });
     try {
-      await addMasterRecords(newRecords);
+      await addMasterRecords(newRecords, (done) => task.update(done));
+      task.finish(`Saved ${newRecords.length.toLocaleString()} Master Data records.`);
     } catch (err) {
+      task.close();
       setMasterError(err.message);
       showToast(err.message, 'error');
       return;
+    } finally {
+      task.close();
     }
     showToast(`Master Data Database updated with ${newRecords.length.toLocaleString()} reference records.`, 'success');
     setMasterInputText('');
@@ -195,20 +214,32 @@ export const LeadUploadModule = () => {
       showToast('Unsupported file. Upload a .csv, .xlsx or .xls file.', 'error');
       return;
     }
+    const task = startProgress({ title: 'Reading file', message: `Reading "${file.name}"… Big Excel files can take a few seconds.` });
     try {
+      await nextPaint();   // show the pop-up before the file is parsed, which keeps the page busy
       const csvContent = await readLeadFile(file);
+      const allLines = csvContent.split('\n');
+      const rowCount = Math.max(0, allLines.length - 1);
+      task.finish(`"${file.name}" read: ${rowCount.toLocaleString()} row(s).`);
       const isCsv = file.name.toLowerCase().endsWith('.csv');
       setCsvFileName(isCsv ? file.name : '');
       setExcelFileName(isCsv ? '' : file.name);
-      setBulkInputText(csvContent);
+      loadedFileTextRef.current = csvContent;
+      setLoadedFileRows(rowCount);
+      setBulkInputText(allLines.slice(0, PREVIEW_ROWS + 1).join('\n'));
       setBulkError('');
       setUploadResult(null);
-      showToast(`"${file.name}" loaded (${csvContent.split('\n').length - 1} row(s)). Review and click Process.`, 'success');
+      showToast(`"${file.name}" loaded (${rowCount.toLocaleString()} row(s)). Review and click Process.`, 'success');
     } catch (err) {
+      task.close();
       console.error('Lead file upload failed:', err);
       setCsvFileName('');
       setExcelFileName('');
+      clearLoadedFile();      // never upload an earlier file's rows under the wrong name
+      setBulkInputText('');
       showToast(err.message || 'The file could not be read.', 'error');
+    } finally {
+      task.close();
     }
   };
 
@@ -222,12 +253,13 @@ export const LeadUploadModule = () => {
     e.preventDefault();
     setBulkError('');
 
-    if (!bulkInputText.trim()) {
+    const bulkSource = loadedFileTextRef.current ?? bulkInputText;
+    if (!bulkSource.trim()) {
       showToast('Paste the leads or upload a CSV / Excel file first.', 'warning');
       return;
     }
 
-    const lines = bulkInputText.replace(/^\uFEFF/, '').trim().split(/\r\n|\n|\r/).filter(l => l.replace(/,/g, '').trim().length > 0);
+    const lines = bulkSource.replace(/^\uFEFF/, '').trim().split(/\r\n|\n|\r/).filter(l => l.replace(/,/g, '').trim().length > 0);
     if (lines.length < 1) {
       setBulkError('Invalid File Format');
       showToast('Invalid File Format', 'error');
@@ -271,11 +303,26 @@ export const LeadUploadModule = () => {
     }
 
     setUploading({ done: 0, total: toSend.length });
+    const task = startProgress({
+      title: 'Uploading leads',
+      message: `Saving the leads of "${activeBulkFileName}" and checking every number against existing leads and Master Data…`,
+      total: toSend.length, unit: 'rows',
+    });
     let outcome;
     try {
       outcome = await uploadBulkLeads(toSend.map(({ contactPerson, phone, language }) => ({ contactPerson, phone, language })),
-        activeBulkFileName, (done, total) => setUploading({ done, total }));
+        activeBulkFileName, (done, total) => { setUploading({ done, total }); task.update(done); });
+      if (outcome.error) {
+        task.close();
+      } else {
+        const counts = { added: 0, duplicate: 0 };
+        (outcome.results || []).forEach(r => { if (r.status in counts) counts[r.status] += 1; });
+        task.finish(`Upload complete: ${counts.added.toLocaleString()} added, ${counts.duplicate.toLocaleString()} duplicate(s), ${(toSend.length - counts.added - counts.duplicate + failed.length).toLocaleString()} failed.`);
+      }
+    } catch (err) {
+      outcome = { results: [], error: err?.message || 'The upload stopped unexpectedly. Nothing after the last saved part was sent.' };
     } finally {
+      task.close();
       setUploading(null);
       setMasterReload(n => n + 1);   // added numbers also became Master Data records
     }
@@ -410,12 +457,15 @@ export const LeadUploadModule = () => {
     }
 
     setAllocating(true);
+    const task = startProgress({ title: 'Assigning leads', message: `Assigning ${qty.toLocaleString()} ${assignLang} lead(s) to ${targetUser.name}…` });
     try {
       const result = await allocateLeadsByLanguage(assignLang, qty, assignTargetUserId);
       if (!result || !result.success) {
+        task.close();
         showToast(result?.error || 'Lead allocation failed. Nothing was assigned.', 'error');
         return;
       }
+      task.finish(`Assigned ${Number(result.assigned).toLocaleString()} lead(s) to ${targetUser.name}.`);
       const allocatedCount = result.assigned;
       const remainingCount = result.remainingUnassigned;
       showToast(`Assigned ${allocatedCount} ${assignLang} lead(s) to ${targetUser.name} (${targetUser.role}). Remaining unassigned: ${remainingCount}.`, 'success');
@@ -425,6 +475,7 @@ export const LeadUploadModule = () => {
         setAssignQty('');
       }
     } finally {
+      task.close();
       setAllocating(false);
     }
   };
@@ -802,10 +853,20 @@ export const LeadUploadModule = () => {
 
               <div className="form-group" style={{ marginBottom: '14px' }}>
                 <label style={{ fontWeight: 600, fontSize: '0.85rem' }}>Preview / Paste CSV Dataset:</label>
+                {loadedFileRows > PREVIEW_ROWS && (
+                  <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', margin: '2px 0 6px', display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span>Showing the first {PREVIEW_ROWS} of {loadedFileRows.toLocaleString()} rows. All {loadedFileRows.toLocaleString()} rows will be uploaded.</span>
+                    <button type="button" className="btn-secondary" style={{ fontSize: '0.75rem', padding: '3px 10px' }}
+                      onClick={() => { clearLoadedFile(); setBulkInputText(''); setCsvFileName(''); setExcelFileName(''); }}>
+                      Clear file
+                    </button>
+                  </div>
+                )}
                 <textarea
                   rows={5}
                   value={bulkInputText}
-                  onChange={(e) => { setBulkInputText(e.target.value); setCsvFileName(''); setExcelFileName(''); }}
+                  readOnly={loadedFileRows > PREVIEW_ROWS}
+                  onChange={(e) => { clearLoadedFile(); setBulkInputText(e.target.value); setCsvFileName(''); setExcelFileName(''); }}
                   placeholder="Paste rows here, one lead per line, in this order:&#10;CONTACT NAME, CONTACT NUMBER, LANGUAGE&#10;&#10;Example:  Full Name, 98xxxxxxxx, Hindi"
                   style={{ fontFamily: 'monospace', fontSize: '0.82rem' }}
                 />
