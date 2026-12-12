@@ -5,7 +5,7 @@ import {
   LayoutDashboard, Users, Shield, TrendingUp, CheckCircle, Sliders, Layers, Command, Upload, PieChart, Key, History,
   FileSignature, BadgeIndianRupee, Send, Building2, FileText, GitBranch, Mail, Activity, ShieldCheck, Contact, Wallet,
   Tags, Receipt, BookOpen, ClipboardList, ScrollText, Cloud, ShieldAlert, NotebookPen, Settings, BarChart3, Scale,
-  ChevronDown, ChevronRight, Shuffle, PackagePlus, MailCheck, PhoneCall, CalendarCheck, FileSpreadsheet, Briefcase, ServerCog
+  ChevronDown, ChevronRight, Shuffle, PackagePlus, MailCheck, PhoneCall, CalendarCheck, FileSpreadsheet, Briefcase, ServerCog, Fingerprint
 } from 'lucide-react';
 
 /** The sub-blocks of Team Performance Tracking, each opened on its own from the sidebar. */
@@ -93,7 +93,9 @@ export const buildNavTree = ({ pendingSalesCount = 0, pendingRequestsCount = 0, 
       { id: 'feature-access', label: 'Feature Access Block', icon: Key },
       { id: 'dispositions', label: 'Dispositions', icon: Layers },
       { id: 'service-master', label: 'Service Master', icon: Tags },
-      { id: 'invoice-block', label: 'Invoice Block', icon: Receipt }
+      { id: 'invoice-block', label: 'Invoice Block', icon: Receipt },
+      // Shown only to the dev-super-admin (hasPermission asks the server)
+      { id: 'audit-logs', label: 'Audit Logs', icon: Fingerprint }
     ]
   }
 ];

@@ -43,6 +43,7 @@ import { isRealLeegalityDispatch } from './services/leegalityService';
 import { useEKycDeepLink } from './services/clientInfoTelegramService';
 
 import { lazyNamed } from './lib/lazyNamed';
+import { logAuditEvent, setAuditScreen } from './services/auditClient';
 
 // Screens, the sign-in page and the global modals load on first use, so the first download is only the
 // app shell. Each becomes its own file; shared libraries (xlsx, motion) load with the first screen needing them.
@@ -52,6 +53,7 @@ const MyWorkspace = lazyNamed(() => import('./components/MyWorkspace'), 'MyWorks
 const UserDirectory = lazyNamed(() => import('./components/UserDirectory'), 'UserDirectory');
 const DispositionsManager = lazyNamed(() => import('./components/DispositionsManager'), 'DispositionsManager');
 const LeadUploadModule = lazyNamed(() => import('./components/LeadUploadModule'), 'LeadUploadModule');
+const AuditLogs = lazyNamed(() => import('./components/AuditLogs'), 'AuditLogs');
 const LeadSummarySuperAdmin = lazyNamed(() => import('./components/LeadSummarySuperAdmin'), 'LeadSummarySuperAdmin');
 const TeamMonitoring = lazyNamed(() => import('./components/TeamMonitoring'), 'TeamMonitoring');
 const TeamPerformanceBlock = lazyNamed(() => import('./components/TeamPerformanceBlock'), 'TeamPerformanceBlock');
@@ -114,7 +116,7 @@ const readHash = () => {
 
 const AppContent = () => {
   const {
-    authToken, currentUser, simulatedRole, hasPermission, rolePermissions, triggerEKycAndESign, sales,
+    authToken, currentUser, simulatedRole, hasPermission, rolePermissions, auditLogsAccess, triggerEKycAndESign, sales,
     loginDisclaimer, loginDisclaimerPending, loginDisclaimerReady, acknowledgeLoginDisclaimer, handleLogout, companyProfile,
     syncProblem
   } = useCRM();
@@ -168,6 +170,14 @@ const AppContent = () => {
     document.title = currentUser ? `${TAB_TITLES[activeTab] || 'CRM'} · Astra CRM` : 'Sign in · Astra CRM';
   }, [activeTab, currentUser?.id]);
 
+  // Audit Logs: which screen each person opened, and the screen any download / print came from
+  React.useEffect(() => {
+    if (!currentUser) return;
+    const screen = (TAB_TITLES[activeTab] || activeTab) + (activeSection ? ` / ${activeSection}` : '');
+    setAuditScreen(screen);
+    logAuditEvent('view', screen);
+  }, [activeTab, activeSection, currentUser?.id]);
+
   // After signing out, the next person to sign in starts on the dashboard (a refresh keeps the page)
   const lastUserId = React.useRef(currentUser?.id);
   React.useEffect(() => {
@@ -185,11 +195,12 @@ const AppContent = () => {
 
     const allTabs = ALL_TAB_IDS;
 
+    if (activeTab === 'audit-logs' && auditLogsAccess === null) return;   // still asking the server
     if (!hasPermission(activeTab)) {
       const fallbackTab = allTabs.find(t => hasPermission(t)) || 'dashboard';
       setActiveTab(fallbackTab);
     }
-  }, [currentUser?.id, simulatedRole, activeTab, rolePermissions]);
+  }, [currentUser?.id, simulatedRole, activeTab, rolePermissions, auditLogsAccess]);
 
   // The e-KYC link at the end of the Client Information message in Telegram (?ekyc=<saleId>):
   // runs the same "Trigger e-KYC & E-Sign" as Sale Approvals once the user has signed in.
@@ -305,6 +316,8 @@ const AppContent = () => {
         return <ClientMasterBlock />;
       case 'invoice-block':
         return <InvoiceBlock />;
+      case 'audit-logs':
+        return hasPermission('audit-logs') ? <AuditLogs /> : null;
       case 'running-account':
         return <RunningAccountBlock />;
       case 'audit-reports':
