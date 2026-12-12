@@ -1277,7 +1277,13 @@ export const CRMProvider = ({ children }) => {
     cacheLater('crm_assignment_instances', assignmentInstances);
   }, [assignmentInstances]);
 
+  // Hosted: Master Data lives on the server only (57,000+ records, growing with every upload); read a page at a
+  // time through fetchMasterRecords. The local list is for the backend-less demo mode.
   const [masterRecords, setMasterRecords] = useState(() => {
+    if (isBackendAuthoritative()) {
+      try { localStorage.removeItem('crm_master_records'); } catch (e) {}
+      return [];
+    }
     const saved = localStorage.getItem('crm_master_records');
     if (saved) {
       try {
@@ -1289,7 +1295,7 @@ export const CRMProvider = ({ children }) => {
   });
 
   useEffect(() => {
-    cacheLater('crm_master_records', masterRecords);
+    if (!isBackendAuthoritative()) cacheLater('crm_master_records', masterRecords);
   }, [masterRecords]);
 
   // ─── Services Master (Super Admin Managed) ──────────────────────────────
@@ -1503,14 +1509,14 @@ export const CRMProvider = ({ children }) => {
   const idsOf = (list) => new Set(list.map(i => i.id));
   const syncControlRef = useRef(null);
   const { loaded: serverDataLoaded, problem: syncProblem } = useServerSync({
-    leads: { value: leads, setValue: setLeads, kind: 'list', canWrite: true, importLocal: hadLocal('crm_leads'), defaultIds: idsOf(DEFAULT_LEADS) },
+    // The unassigned pool (100,000+ leads after a bulk upload) stays on the server: see leadPool below
+    leads: { value: leads, setValue: setLeads, kind: 'list', canWrite: true, importLocal: hadLocal('crm_leads'), defaultIds: idsOf(DEFAULT_LEADS), skipPool: true },
     sales: { value: sales, setValue: setSales, kind: 'list', canWrite: true, importLocal: hadLocal('crm_sales'), defaultIds: idsOf(DEFAULT_SALES) },
     assignmentInstances: { value: assignmentInstances, setValue: setAssignmentInstances, kind: 'list', canWrite: true, importLocal: hadLocal('crm_assignment_instances') },
     leadRequests: { value: leadRequests, setValue: setLeadRequests, kind: 'list', canWrite: true, importLocal: hadLocal('crm_lead_requests') },
     notifications: { value: notifications, setValue: setNotifications, kind: 'list', canWrite: true, importLocal: false, defaultIds: idsOf(DEFAULT_NOTIFICATIONS) },
     userShortcutSettings: { value: userShortcutSettings, setValue: setUserShortcutSettings, kind: 'list', canWrite: true,
       key: s => `${s.userId}:${s.dispositionId}`, importLocal: hadLocal('crm_user_shortcut_settings') },
-    masterRecords: { value: masterRecords, setValue: setMasterRecords, kind: 'list', canWrite: isSyncAdmin, importLocal: hadLocal('crm_master_records') },
     eSignRecords: { value: eSignRecords, setValue: setESignRecords, kind: 'list', canWrite: isSyncAdmin, importLocal: hadLocal('crm_esign_records') },
     paidClients: { value: paidClients, setValue: setPaidClients, kind: 'list', canWrite: isSyncAdmin, importLocal: true },
     services: { value: services, setValue: setServices, kind: 'list', canWrite: isSyncSuperAdmin, keepWhenServerEmpty: true },
@@ -2555,8 +2561,19 @@ export const CRMProvider = ({ children }) => {
     return newLeadObj;
   };
 
-  const addMasterRecords = (newRecords) => {
-    setMasterRecords(prev => [...prev, ...newRecords.map(m => (m.id ? m : { ...m, id: uniqueId('mr') }))]);
+  const addMasterRecords = async (newRecords) => {
+    if (!serverSyncActive) {
+      setMasterRecords(prev => [...prev, ...newRecords.map(m => (m.id ? m : { ...m, id: uniqueId('mr') }))]);
+      return { added: newRecords.length };
+    }
+    let added = 0;
+    for (let i = 0; i < newRecords.length; i += 5000) {
+      const rows = newRecords.slice(i, i + 5000).map(m => ({ contactPerson: m.contactPerson, phone: String(m.phone), language: m.language || 'English' }));
+      const res = await fetch(`${API_BASE_URL}/master-records`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ rows }) });
+      if (!res.ok) throw new Error(await readErrorDetail(res, `Could not save Master Data (error ${res.status}).`));
+      added += (await res.json()).added || 0;
+    }
+    return { added };
   };
 
   const assignLeadsByLanguage = (language, quantity, targetUserId) => {
@@ -3777,6 +3794,122 @@ export const CRMProvider = ({ children }) => {
     return { success: true, ...body };
   };
 
+  // ─── Unassigned lead pool (server-side) ────────────────────────────────────
+  // {total, byLanguage: {language (lower case): count}, loaded}. Refreshed when a lead screen asks, after every
+  // change to the browser's lead list (an allocation shows up there) and every 30 s while a lead screen is open.
+  const [leadPool, setLeadPool] = useState({ total: 0, byLanguage: {}, loaded: false });
+  const leadPoolUsers = useRef(0);
+  const refreshLeadPool = async () => {
+    if (!serverSyncActive) return null;
+    try {
+      const res = await fetch(`${API_BASE_URL}/leads/pool`, { headers: authHeaders() });
+      if (!res.ok) return null;
+      const body = await res.json();
+      const next = { total: body.total || 0, newLeads: body.newLeads || 0, byLanguage: body.byLanguage || {}, loaded: true };
+      setLeadPool(next);
+      return next;
+    } catch {
+      return null;
+    }
+  };
+  const refreshLeadPoolRef = useRef(refreshLeadPool);
+  refreshLeadPoolRef.current = refreshLeadPool;
+  /** For screens showing pool counts: keeps them fresh while mounted. Returns a function to call on unmount. */
+  const watchLeadPool = () => {
+    leadPoolUsers.current += 1;
+    refreshLeadPoolRef.current();
+    return () => { leadPoolUsers.current -= 1; };
+  };
+  useEffect(() => {
+    if (!serverSyncActive) return undefined;
+    const timer = setInterval(() => {
+      if (leadPoolUsers.current > 0 && document.visibilityState === 'visible') refreshLeadPoolRef.current();
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [serverSyncActive]);
+  useEffect(() => {
+    if (!serverSyncActive || leadPoolUsers.current <= 0) return undefined;
+    const t = setTimeout(() => refreshLeadPoolRef.current(), 800);
+    return () => clearTimeout(t);
+  }, [leads, serverSyncActive]);
+
+  const UPLOAD_CHUNK = 2000;
+  /**
+   * Bulk Upload on the server: rows [{contactPerson, phone, language}] sent in chunks; the server checks every
+   * number against all leads and Master Data. onProgress(done, total). Returns {added, results, error?} with one
+   * result per row ({status: 'added'|'duplicate'|'failed', reason?}); on an error, results cover the rows sent so far.
+   */
+  const uploadBulkLeads = async (rows, fileName, onProgress) => {
+    if (!serverSyncActive) {
+      const added = addBulkLeads(rows, fileName);
+      return { added: added.length, results: rows.map(() => ({ status: 'added' })) };
+    }
+    const results = [];
+    let added = 0;
+    for (let i = 0; i < rows.length; i += UPLOAD_CHUNK) {
+      const chunk = rows.slice(i, i + UPLOAD_CHUNK);
+      let res;
+      try {
+        res = await fetch(`${API_BASE_URL}/leads/bulk-upload`, {
+          method: 'POST', headers: authHeaders(), body: JSON.stringify({ fileName, rows: chunk }),
+        });
+      } catch {
+        return { added, results, error: `Could not reach the server after ${i.toLocaleString()} of ${rows.length.toLocaleString()} rows. The rows before that are saved; upload the rest again (saved ones will show as duplicates).` };
+      }
+      if (!res.ok) {
+        const detail = await readErrorDetail(res, `The server refused the upload (error ${res.status}).`);
+        return { added, results, error: `${detail} ${i.toLocaleString()} of ${rows.length.toLocaleString()} rows were processed before this.` };
+      }
+      const body = await res.json();
+      added += body.added || 0;
+      results.push(...(body.results || []));
+      onProgress?.(Math.min(i + UPLOAD_CHUNK, rows.length), rows.length);
+    }
+    refreshLeadPool();
+    return { added, results };
+  };
+
+  /** One page of Master Data: {items, total, all}. Hosted only; the demo mode filters the local list. */
+  const fetchMasterRecords = async ({ q = '', offset = 0, limit = 100 } = {}) => {
+    if (!serverSyncActive) {
+      const needle = q.trim().toLowerCase();
+      const hits = masterRecords.filter(m => !needle || [m.contactPerson, m.phone, m.language].some(v => String(v || '').toLowerCase().includes(needle)));
+      return { items: hits.slice(offset, offset + limit), total: hits.length, all: masterRecords.length };
+    }
+    const res = await fetch(`${API_BASE_URL}/master-records?q=${encodeURIComponent(q)}&offset=${offset}&limit=${limit}`, { headers: authHeaders() });
+    if (!res.ok) throw new Error(await readErrorDetail(res, `Could not load Master Data (error ${res.status}).`));
+    return res.json();
+  };
+
+  /** The pool's leads per uploaded file and day: [{name, day, count}] ([] in the demo mode, where the list has them). */
+  const fetchPoolFiles = async () => {
+    if (!serverSyncActive) return [];
+    const res = await fetch(`${API_BASE_URL}/leads/pool/files`, { headers: authHeaders() });
+    if (!res.ok) throw new Error(await readErrorDetail(res, `Could not load the uploaded files (error ${res.status}).`));
+    return (await res.json()).files || [];
+  };
+
+  /** Unassigned leads of one uploaded file from the server: {items, total} or, with idsOnly, {ids, total}. */
+  const fetchPoolFileLeads = async (params) => {
+    if (!serverSyncActive) return params?.idsOnly ? { ids: [], total: 0 } : { items: [], total: 0 };
+    const query = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]));
+    const res = await fetch(`${API_BASE_URL}/leads/pool/leads?${query}`, { headers: authHeaders() });
+    if (!res.ok) throw new Error(await readErrorDetail(res, `Could not load the file's unassigned leads (error ${res.status}).`));
+    return res.json();
+  };
+
+  /** Whether a number is already a lead or Master Data record (server-side when hosted). */
+  const phoneAlreadyKnown = async (phone) => {
+    const digits = (p) => String(p ?? '').replace(/[^0-9]/g, '').slice(-10);
+    if (!serverSyncActive) {
+      const key = digits(phone);
+      return masterRecords.some(m => digits(m.phone) === key) || leads.some(l => digits(l.phone) === key);
+    }
+    const res = await fetch(`${API_BASE_URL}/leads/phone-exists?phone=${encodeURIComponent(phone)}`, { headers: authHeaders() });
+    if (!res.ok) throw new Error(await readErrorDetail(res, 'Could not check the number with the server.'));
+    return !!(await res.json()).exists;
+  };
+
   const fulfillLeadRequest = async (requestId, quantity, targetUserId, language) => {
     const reqQty = parseInt(quantity, 10) || 0;
     if (!targetUserId || !language || reqQty <= 0) {
@@ -3784,7 +3917,14 @@ export const CRMProvider = ({ children }) => {
     }
     // As many as are free, up to the request (the server re-checks under its lock)
     const langKey = language.trim().toLowerCase();
-    const free = leads.reduce((n, l) => n + (isUnassignedLead(l) && (langKey === 'all' || (l.language || '').trim().toLowerCase() === langKey) ? 1 : 0), 0);
+    let free;
+    if (serverSyncActive) {
+      const pool = await refreshLeadPool();
+      if (!pool) return { assigned: 0, requested: reqQty, error: 'Could not reach the server, so nothing was assigned. Try again.' };
+      free = langKey === 'all' ? pool.total : (pool.byLanguage[langKey] || 0);
+    } else {
+      free = leads.reduce((n, l) => n + (isUnassignedLead(l) && (langKey === 'all' || (l.language || '').trim().toLowerCase() === langKey) ? 1 : 0), 0);
+    }
     const qty = Math.min(reqQty, free);
     if (qty <= 0) return { assigned: 0, requested: reqQty, error: `There are no unassigned ${language} leads left.` };
     const result = await allocateLeadsByLanguage(language, qty, targetUserId, { requestId });
@@ -3842,14 +3982,40 @@ export const CRMProvider = ({ children }) => {
     }));
   };
 
-  const granularReassignLeads = (leadIds, targetUserId) => {
+  // Leads of the server-side pool are not in this browser: they are changed with the server's own endpoints
+  // (in chunks), the rest through the normal sync. Returns a promise of {error?}.
+  const poolLeadIdsOf = (ids) => {
+    if (!serverSyncActive) return [];
+    const local = new Set(leads.map(l => l.id));
+    return ids.filter(id => !local.has(id));
+  };
+  const sendPoolLeadChange = async (path, method, ids, extra = {}) => {
+    for (let i = 0; i < ids.length; i += 2000) {
+      let res;
+      try {
+        res = await fetch(`${API_BASE_URL}/leads/${path}`, {
+          method, headers: authHeaders(), body: JSON.stringify({ leadIds: ids.slice(i, i + 2000), ...extra }),
+        });
+      } catch {
+        return { error: `Could not reach the server after ${i.toLocaleString()} of ${ids.length.toLocaleString()} unassigned leads.` };
+      }
+      if (!res.ok) return { error: await readErrorDetail(res, `The server refused the change (error ${res.status}) after ${i.toLocaleString()} of ${ids.length.toLocaleString()} unassigned leads.`) };
+    }
+    syncControlRef.current?.pullNow();
+    refreshLeadPool();
+    return {};
+  };
+
+  const granularReassignLeads = async (leadIds, targetUserId) => {
     const targetUser = users.find(u => u.id === targetUserId);
-    if (!targetUser) return;
+    if (!targetUser) return { error: 'That user was not found.' };
     const ids = Array.isArray(leadIds) ? leadIds : [leadIds];
     const todayStr = new Date().toISOString().split('T')[0];
+    const pooled = poolLeadIdsOf(ids);
+    const idSet = new Set(ids);
 
     setLeads(prev => prev.map(l => {
-      if (ids.includes(l.id)) {
+      if (idSet.has(l.id)) {
         return {
           ...l,
           assignedToId: targetUser.id,
@@ -3865,8 +4031,8 @@ export const CRMProvider = ({ children }) => {
 
     // Update assignmentInstances to remove reassigned lead IDs from their source instance file
     setAssignmentInstances(prev => prev.map(inst => {
-      if (inst.leadIds && inst.leadIds.some(id => ids.includes(id))) {
-        const remainingLeadIds = inst.leadIds.filter(id => !ids.includes(id));
+      if (inst.leadIds && inst.leadIds.some(id => idSet.has(id))) {
+        const remainingLeadIds = inst.leadIds.filter(id => !idSet.has(id));
         return {
           ...inst,
           leadIds: remainingLeadIds,
@@ -3876,16 +4042,19 @@ export const CRMProvider = ({ children }) => {
       }
       return inst;
     }));
+    return pooled.length ? sendPoolLeadChange('granular-reassign', 'POST', pooled, { targetUserId }) : {};
   };
 
-  const granularDeleteLeads = (leadIds) => {
+  const granularDeleteLeads = async (leadIds) => {
     const ids = Array.isArray(leadIds) ? leadIds : [leadIds];
-    setLeads(prev => prev.filter(l => !ids.includes(l.id)));
+    const pooled = poolLeadIdsOf(ids);
+    const idSet = new Set(ids);
+    setLeads(prev => prev.filter(l => !idSet.has(l.id)));
 
     // Update assignmentInstances to remove deleted lead IDs from their instance file
     setAssignmentInstances(prev => prev.map(inst => {
-      if (inst.leadIds && inst.leadIds.some(id => ids.includes(id))) {
-        const remainingLeadIds = inst.leadIds.filter(id => !ids.includes(id));
+      if (inst.leadIds && inst.leadIds.some(id => idSet.has(id))) {
+        const remainingLeadIds = inst.leadIds.filter(id => !idSet.has(id));
         return {
           ...inst,
           leadIds: remainingLeadIds,
@@ -3895,6 +4064,7 @@ export const CRMProvider = ({ children }) => {
       }
       return inst;
     }));
+    return pooled.length ? sendPoolLeadChange('granular-delete', 'DELETE', pooled) : {};
   };
 
   return (
@@ -3942,6 +4112,14 @@ export const CRMProvider = ({ children }) => {
       addBulkLeads,
       masterRecords,
       addMasterRecords,
+      fetchMasterRecords,
+      fetchPoolFiles,
+      fetchPoolFileLeads,
+      phoneAlreadyKnown,
+      uploadBulkLeads,
+      leadPool,
+      refreshLeadPool,
+      watchLeadPool,
       assignLeadsByLanguage,
       submitLeadRequest,
       fulfillLeadRequest,
@@ -4078,7 +4256,7 @@ export const CRMProvider = ({ children }) => {
  * which is always correct. Keep the lists in step when a getter starts reading more state.
  */
 const GETTER_DEPS = {
-  hasPermission: ['currentUser', 'users', 'simulatedRole', 'rolePermissions'],
+  hasPermission: ['currentUser', 'users', 'simulatedRole', 'rolePermissions', 'auditLogsAccess'],
   roleHasPermission: ['rolePermissions'],
   getRolePermissionCount: ['rolePermissions'],
   isShortcutEnabled: ['currentUser', 'userShortcutSettings'],

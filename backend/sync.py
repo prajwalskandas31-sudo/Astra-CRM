@@ -159,7 +159,39 @@ def lead_pool_keys(lead: dict) -> list:
                   or lead.get("assignedToId") == "unassigned" or lead.get("assignedToName") == "Unassigned")
     if not unassigned:
         return []
-    return [("pool", "*"), ("pool", str(lead.get("language") or "").strip().lower())]
+    keys = [("pool", "*"), ("pool", str(lead.get("language") or "").strip().lower())]
+    if lead.get("disposition") == "New Lead":
+        keys.append(("pool-new", "*"))   # the Lead Upload "New Lead" total, without reading the pool
+    source = lead_source_file(lead)
+    if source:
+        # Lead Summary's Uploaded File filter: the pool's leads per file and upload day ("day|file")
+        keys.append(("pool-upload", f"{lead_upload_day(lead)}|{source}"))
+    return keys
+
+
+def lead_source_file(lead: dict) -> str:
+    """The bulk-upload file a lead came from; same rule as the browser's leadSourceFile."""
+    return str(lead.get("sourceFileName") or lead.get("sourceFile") or lead.get("batchName") or "")[:300]
+
+
+_LD_ID = re.compile(r"^LD-(\d{12,14})-")
+
+
+def lead_upload_day(lead: dict) -> str:
+    """YYYY-MM-DD a lead was uploaded: its stamp, the time in its id (India time), or its first history entry;
+    same rule as the browser's leadUploadDay."""
+    if lead.get("uploadedAt"):
+        return str(lead["uploadedAt"])[:10]
+    m = _LD_ID.match(str(lead.get("id") or ""))
+    if m:
+        try:
+            return time.strftime("%Y-%m-%d", time.gmtime(int(m.group(1)) / 1000 + 5.5 * 3600))
+        except (OverflowError, OSError, ValueError):
+            pass
+    for h in lead.get("history") or []:
+        if isinstance(h, dict) and h.get("date"):
+            return str(h["date"])[:10]
+    return ""
 
 
 def _today_ist() -> str:
@@ -616,6 +648,10 @@ def _lead_check(user: dict, old: Optional[dict], new: Optional[dict]) -> Optiona
     return None
 
 
+# Collections whose unowned records a browser can leave on the server (?skipPool=): the unassigned lead pool,
+# which grows with every bulk upload (100,000+ leads)
+POOL_COLLECTIONS = {"leads"}
+
 POLICIES: Dict[str, Policy] = {
     "leads": Policy(read=SCOPED, write=SCOPED, owner=_lead_owner, delete_min_rank=role_rank("Team Leader"),
                     check=_lead_check,
@@ -733,11 +769,16 @@ def _epoch() -> str:
 @router.get("")
 def pull(collections: str = Query(..., description="Comma-separated collection names"),
          since: int = Query(0, ge=0),
+         skipPool: str = Query("", max_length=200,
+                               description="Comma-separated collections whose unowned records (the unassigned "
+                                           "lead pool) stay on the server; their counts come from /api/leads/pool"),
          current_user: dict = Depends(get_current_user)):
     """since=0 returns each collection in full; otherwise only what changed after the cursor."""
     names = [n for n in dict.fromkeys(c.strip() for c in collections.split(",")) if n]
     policies = {n: _policy(n) for n in names}
     viewer = _Viewer(current_user)
+    # Only collections with an owner can leave their unowned records out (today: leads)
+    skip = {n.strip() for n in skipPool.split(",") if n.strip() in POOL_COLLECTIONS} & set(names)
 
     if since == 0:
         # Anything written while we read is newer than `cursor` and arrives on the next pull
@@ -753,8 +794,11 @@ def pull(collections: str = Query(..., description="Comma-separated collection n
                 else:
                     # The owner filter already ran in SQL: send the stored JSON as-is, unparsed
                     # (a full lead list is the largest response in the app)
-                    items = store.all_json(name, owners)
-            parts.append(f'{json.dumps(name)}: {{"items": [{",".join(items)}], "deleted": []}}')
+                    items = store.all_json(name, owners, owned_only=name in skip)
+            # How many records stayed on the server: a browser must not take "no records" for an empty
+            # collection (and upload its own old copy) when only the unassigned pool exists
+            hidden = store.count_unowned(name) if name in skip and owners is None else 0
+            parts.append(f'{json.dumps(name)}: {{"items": [{",".join(items)}], "deleted": [], "hidden": {int(hidden)}}}')
         body = f'{{"full": true, "cursor": {int(cursor)}, "epoch": {_epoch()}, "collections": {{{", ".join(parts)}}}}}'
         return Response(body, media_type="application/json")
 
@@ -763,7 +807,7 @@ def pull(collections: str = Query(..., description="Comma-separated collection n
         if policy.read == ADMIN and not viewer.full(policy):
             continue
         scopes[name] = viewer.team if (policy.read == SCOPED and not viewer.full(policy)) else None
-    feed = store.changes(scopes, since)
+    feed = store.changes(scopes, since, owned_only=skip)
     items = {n: [] for n in names}
     deleted = {n: [] for n in names}
     for name, rid, owner, text, is_deleted in feed["rows"]:
@@ -781,7 +825,12 @@ def pull(collections: str = Query(..., description="Comma-separated collection n
     if moved:
         for name, rid in moved:
             current = store.get(name, rid)
-            if current is None or policies[name].owner(current) not in viewer.team:
+            owner = None if current is None else policies[name].owner(current)
+            if scopes.get(name) is None:
+                # A full view only loses records that went back to the server-side pool
+                if name in skip and owner is None:
+                    deleted[name].append(rid)
+            elif owner not in viewer.team:
                 deleted[name].append(rid)
     parts = [f'{json.dumps(n)}: {{"items": [{",".join(items[n])}], "deleted": {json.dumps(list(dict.fromkeys(deleted[n])))}}}'
              for n in names]
@@ -896,13 +945,19 @@ for _collection, _label in PAN_SOURCES:
     if _collection == "leads":
         # Leads also index their phone (last 10 digits), for the duplicate check on new leads, and while
         # unassigned their language ("pool"), so Assign Leads by Language never reads every lead
-        store.register_keys(_collection, "pan-txn-phone-pool-v2",
+        store.register_keys(_collection, "pan-txn-phone-pool-v4",
                             lambda doc: [("pan", p) for p in _pans_of(doc)] + [("txn", t) for t in _txns_of(doc)]
                             + ([("phone", _digits10(doc.get("phone")))] if _digits10(doc.get("phone")) else [])
                             + lead_pool_keys(doc))
         continue
     store.register_keys(_collection, "pan-txn-v1",
                         lambda doc: [("pan", p) for p in _pans_of(doc)] + [("txn", t) for t in _txns_of(doc)])
+
+
+# Master Data records index their phone too: the bulk-upload duplicate check (backend/lead_pool.py) is then an
+# index lookup per row, not a read of every record
+store.register_keys("masterRecords", "phone-v1",
+                    lambda doc: [("phone", _digits10(doc.get("phone")))] if _digits10(doc.get("phone")) else [])
 
 
 def _counts_as_on_file(collection: str, doc: dict) -> bool:

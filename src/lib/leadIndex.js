@@ -12,7 +12,10 @@ export const ADMIN_TARGET_ROLES = new Set(['Super Admin', 'Admin']);
 
 const langKey = (value) => String(value || '').trim().toLowerCase();
 
-export const buildLeadIndex = (leads = []) => {
+// `pool` ({total, byLanguage}, from /api/leads/pool) gives the unassigned counts when the unassigned leads stay
+// on the server (hosted); the browser's own list then holds assigned leads only. Without it (demo mode) the
+// counts come from the list.
+export const buildLeadIndex = (leads = [], pool = null) => {
   const byId = new Map();
   const unassignedByLang = new Map();
   const ownerCount = new Map();     // user id -> leads assigned to them
@@ -21,6 +24,7 @@ export const buildLeadIndex = (leads = []) => {
   const newLeadByOwner = new Map(); // 'New Lead' (not yet called) per owner id or, for older leads, name
   let unassignedTotal = 0;
   let newLeadTotal = 0;
+  let unassignedNew = 0;
   for (const l of leads) {
     if (!l) continue;
     if (l.id) byId.set(l.id, l);
@@ -30,6 +34,7 @@ export const buildLeadIndex = (leads = []) => {
     if (isNew) newLeadTotal += 1;
     if (isUnassignedLead(l)) {
       unassignedTotal += 1;
+      if (isNew) unassignedNew += 1;
       unassignedByLang.set(lk, (unassignedByLang.get(lk) || 0) + 1);
       continue;
     }
@@ -47,7 +52,20 @@ export const buildLeadIndex = (leads = []) => {
       if (isNew) newLeadByOwner.set(`name:${l.assignedToName}`, (newLeadByOwner.get(`name:${l.assignedToName}`) || 0) + 1);
     }
   }
-  return { leads, byId, unassignedByLang, unassignedTotal, ownerCount, nameOnlyCount, totalByLang, newLeadByOwner,
+  let totalLeads = leads.length;
+  if (pool && pool.loaded) {
+    totalLeads = leads.length - unassignedTotal + (pool.total || 0);
+    // Any unassigned lead still in the browser is also in the server's count: use the server's numbers alone
+    for (const [lk, n] of unassignedByLang) totalByLang.set(lk, (totalByLang.get(lk) || 0) - n);
+    unassignedByLang.clear();
+    for (const [lk, n] of Object.entries(pool.byLanguage || {})) {
+      unassignedByLang.set(lk, n);
+      totalByLang.set(lk, (totalByLang.get(lk) || 0) + n);
+    }
+    unassignedTotal = pool.total || 0;
+    newLeadTotal += (pool.newLeads || 0) - unassignedNew;
+  }
+  return { leads, totalLeads, byId, unassignedByLang, unassignedTotal, ownerCount, nameOnlyCount, totalByLang, newLeadByOwner,
     newLeadTotal, ownerLists: null };
 };
 

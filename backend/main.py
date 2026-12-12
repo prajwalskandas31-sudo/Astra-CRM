@@ -44,6 +44,7 @@ try:
     from backend import user_directory_log
     from backend import research_recommendations
     from backend import audit
+    from backend import lead_pool
     from backend.db_init import init_database
 except ImportError:
     import store
@@ -80,6 +81,7 @@ except ImportError:
     import user_directory_log
     import research_recommendations
     import audit
+    import lead_pool
     from db_init import init_database
 
 
@@ -147,6 +149,7 @@ app.include_router(signatures_router)
 app.include_router(broadcasts.router)
 app.include_router(reports.router)
 app.include_router(sync.router)
+app.include_router(lead_pool.router)
 app.include_router(email_kit.router)
 app.include_router(sale_review.router)
 app.include_router(client_info_telegram.router)
@@ -194,6 +197,7 @@ def warm_entitlement():
 def warm_lead_index():
     try:
         store.count_by_key("leads", "pool", "*")
+        store.count_by_key("masterRecords", "phone", "")
     except Exception as exc:   # never stop the server from starting; the index is built on first use instead
         print(f"Lead index warm-up skipped: {exc}")
 
@@ -1261,13 +1265,19 @@ def granular_reassign_leads(req: GranularLeadReassignRequest, current_user: dict
         raise HTTPException(status_code=404, detail="Target user not found")
 
     now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M")
-    count = 0
+    note = f"Granular reassignment to {target_user['name']} by Super Admin"
     with store.transaction():
-        for lid in req.leadIds:
-            lead = store.get("leads", lid)
-            if lead:
-                _assign(lead, target_user, f"Granular reassignment to {target_user['name']} by Super Admin", now_str)
-                count += 1
+        # One read and one batched write (Select all on an uploaded file can be thousands of leads)
+        found = store.get_many("leads", req.leadIds)
+        for lead in found.values():
+            lead["assignedToId"] = lead["assigned_user_id"] = target_user["id"]
+            lead["assignedToName"] = target_user["name"]
+            lead["assignedToEmail"] = target_user.get("email") or ""
+            lead["assignedToRole"] = target_user.get("role") or "Executive"
+            lead["isUnassigned"] = False
+            lead.setdefault("history", []).append({"date": now_str, "text": note})
+        store.put_many("leads", list(found.values()))
+        count = len(found)
         _drop_from_instances(req.leadIds)
 
     return {"message": f"Reassigned {count} selected lead(s) to {target_user['name']}."}
