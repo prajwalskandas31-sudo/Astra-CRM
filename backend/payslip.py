@@ -30,12 +30,12 @@ from reportlab.platypus import Paragraph
 
 try:
     from backend import store, salary, invoice
-    from backend.auth import get_current_user, ensure_can_download, granted_features
+    from backend.auth import get_current_user, ensure_can_download, granted_features, is_dev_owner
 except ImportError:
     import store
     import salary
     import invoice
-    from auth import get_current_user, ensure_can_download, granted_features
+    from auth import get_current_user, ensure_can_download, granted_features, is_dev_owner
 
 router = APIRouter(prefix="/api/payslip", tags=["payslip"])
 
@@ -164,7 +164,7 @@ def employees() -> list:
         "userId": u["id"], "name": u.get("name", ""), "employeeId": u.get("employeeId", ""),
         "branch": branches.get(u.get("branchId"), ""), "payType": u.get("payType") or "",
         "status": u.get("status") or "Active", "role": u.get("role", ""),
-    } for u in store.all("users")]
+    } for u in store.all("users") if not is_dev_owner(u)]  # the hidden dev-super-admin is not staff
     return sorted(rows, key=lambda r: (r["name"].lower(), r["employeeId"]))
 
 
@@ -178,7 +178,7 @@ def build(user_id: str, month: str, pay_date: Optional[str] = None) -> dict:
     except ValueError:
         raise HTTPException(status_code=400, detail="Pay Date must be a valid date.")
     user = store.get("users", user_id)
-    if not user:
+    if not user or is_dev_owner(user):
         raise HTTPException(status_code=404, detail="Employee not found.")
     pay_type = user.get("payType") or ""
     if pay_type not in salary.PAY_TYPES:

@@ -21,10 +21,10 @@ from pydantic import BaseModel
 
 try:
     from backend import store
-    from backend.auth import get_current_user, role_rank
+    from backend.auth import get_current_user, role_rank, is_dev_owner
 except ImportError:
     import store
-    from auth import get_current_user, role_rank
+    from auth import get_current_user, role_rank, is_dev_owner
 
 DOCS = "userNismDocs"
 DOC_FILES = "userNismDocFiles"
@@ -71,6 +71,12 @@ def _target(user_id: str) -> dict:
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
     return user
+
+
+def _hide_dev_owner(viewer: dict, target: dict) -> None:
+    """The hidden dev-super-admin is invisible to everyone but itself: same answer as a missing user."""
+    if is_dev_owner(target) and not is_dev_owner(viewer):
+        raise HTTPException(status_code=404, detail="User not found.")
 
 
 def _can_manage(viewer: dict, target: dict) -> bool:
@@ -121,6 +127,7 @@ def _doc_or_404(user_id: str, doc_id: str) -> dict:
 @router.get("/{user_id}/nism-documents")
 def list_docs(user_id: str, current_user: dict = Depends(get_current_user)):
     target = _target(user_id)
+    _hide_dev_owner(current_user, target)
     _check(current_user, target, write=False)
     return {"documents": _docs_of(user_id), "max": MAX_DOCS, "maxFileBytes": MAX_FILE_BYTES,
             "canManage": _can_manage(current_user, target)}
@@ -129,6 +136,7 @@ def list_docs(user_id: str, current_user: dict = Depends(get_current_user)):
 @router.post("/{user_id}/nism-documents")
 def upload_doc(user_id: str, req: NismDocUpload, current_user: dict = Depends(get_current_user)):
     target = _target(user_id)
+    _hide_dev_owner(current_user, target)
     _check(current_user, target, write=True)
     name = _safe_name(req.fileName)
     if not name:
@@ -162,6 +170,7 @@ def upload_doc(user_id: str, req: NismDocUpload, current_user: dict = Depends(ge
 @router.get("/{user_id}/nism-documents/{doc_id}/file")
 def download_doc(user_id: str, doc_id: str, current_user: dict = Depends(get_current_user)):
     target = _target(user_id)
+    _hide_dev_owner(current_user, target)
     _check(current_user, target, write=False)
     doc = _doc_or_404(user_id, doc_id)
     stored = store.get(DOC_FILES, doc_id) or {}
@@ -174,6 +183,7 @@ def download_doc(user_id: str, doc_id: str, current_user: dict = Depends(get_cur
 @router.delete("/{user_id}/nism-documents/{doc_id}")
 def delete_doc(user_id: str, doc_id: str, current_user: dict = Depends(get_current_user)):
     target = _target(user_id)
+    _hide_dev_owner(current_user, target)
     _check(current_user, target, write=True)
     with store.transaction():
         _doc_or_404(user_id, doc_id)
