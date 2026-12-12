@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useShowMore, ShowMoreRow } from '../lib/useShowMore';
 import { useCRM } from '../context/CRMContext';
 import { useToast } from './ToastNotification';
+import { useProgress } from './ProgressPopup';
 import {
   ShieldAlert,
   Users,
@@ -108,6 +109,7 @@ export const LeadSummarySuperAdmin = () => {
   } = useCRM();
 
   const { addToast } = useToast();
+  const { startProgress } = useProgress();
 
   // Filters State
   const [selectedUserFilter, setSelectedUserFilter] = useState('ALL');
@@ -201,12 +203,15 @@ export const LeadSummarySuperAdmin = () => {
     }
 
     setAllocating(true);
+    const task = startProgress({ title: 'Assigning leads', message: `Assigning ${qty.toLocaleString()} ${b4AssignLang} lead(s) to ${targetUser.name}…` });
     try {
       const result = await allocateLeadsByLanguage(b4AssignLang, qty, b4AssignTargetUserId);
       if (!result?.success) {
+        task.close();
         addToast(result?.error || 'Lead allocation failed. Nothing was assigned.', 'error');
         return;
       }
+      task.finish(`Assigned ${Number(result.assigned).toLocaleString()} lead(s) to ${targetUser.name}.`);
       addToast(`Assigned ${result.assigned} ${b4AssignLang} lead(s) to ${targetUser.name} (${targetUser.role}). Remaining unassigned: ${result.remainingUnassigned}.`, 'success');
       if (result.remainingUnassigned > 0) {
         setB4AssignQty(String(Math.min(result.assigned, result.remainingUnassigned)));
@@ -214,6 +219,7 @@ export const LeadSummarySuperAdmin = () => {
         setB4AssignQty('');
       }
     } finally {
+      task.close();
       setAllocating(false);
     }
   };
@@ -387,11 +393,17 @@ export const LeadSummarySuperAdmin = () => {
   const handleConfirmFulfillRequest = async () => {
     if (!showFulfillModal || allocating) return;
     setAllocating(true);
+    const task = startProgress({
+      title: 'Fulfilling lead request',
+      message: `Assigning ${showFulfillModal.language || ''} leads to ${showFulfillModal.requestedByName}…`.replace('  ', ' '),
+    });
     try {
       const targetUser = users.find(u => u.id === fulfillTargetUserId) || users.find(u => u.name === showFulfillModal.requestedByName);
       
       const result = await fulfillLeadRequest(showFulfillModal.id, fulfillQuantity, targetUser?.id, showFulfillModal.language);
       const { assigned, requested, error } = result || {};
+      if (!error && assigned > 0) task.finish(`Assigned ${Number(assigned).toLocaleString()} lead(s) to ${showFulfillModal.requestedByName}.`);
+      else task.close();
 
       if (error) {
         addToast(error, 'error');
@@ -408,6 +420,7 @@ export const LeadSummarySuperAdmin = () => {
       console.error('Error fulfilling request:', err);
       addToast('The request could not be fulfilled. Nothing was assigned.', 'error');
     } finally {
+      task.close();
       setAllocating(false);
       setShowFulfillModal(null);
     }
@@ -429,12 +442,34 @@ export const LeadSummarySuperAdmin = () => {
     );
   };
 
+  // Reassign / delete of selected leads, with the progress pop-up. Leads held in this browser change at once;
+  // unassigned ones on the server are sent 2,000 at a time and move the bar.
+  const runLeadBatch = async ({ title, message, doneText, count, run }) => {
+    const task = startProgress({ title, message, total: count, unit: 'leads' });
+    try {
+      const result = await run((done, total) => task.update(count - total + done));
+      if (result?.error) task.close();
+      else task.finish(doneText);
+      return result;
+    } catch (err) {
+      return { error: err?.message || `${title} stopped unexpectedly.` };
+    } finally {
+      task.close();
+    }
+  };
+
   const handleGranularReassign = async () => {
     if (selectedGranularLeadIds.length === 0 || !granularTargetUserId) return;
     const targetUser = users.find(u => u.id === granularTargetUserId);
     const count = selectedGranularLeadIds.length;
     setShowGranularReassignModal(false);
-    const result = await granularReassignLeads(selectedGranularLeadIds, granularTargetUserId);
+    const result = await runLeadBatch({
+      title: 'Reassigning leads',
+      message: `Moving ${count.toLocaleString()} lead(s) to ${targetUser?.name || 'the selected user'}…`,
+      doneText: `Reassigned ${count.toLocaleString()} lead(s) to ${targetUser?.name || 'the selected user'}.`,
+      count,
+      run: (onProgress) => granularReassignLeads(selectedGranularLeadIds, granularTargetUserId, onProgress),
+    });
     if (result?.error) addToast(result.error, 'error');
     else addToast(`Reassigned ${count} lead(s) to ${targetUser?.name}`, 'success');
     setSelectedGranularLeadIds([]);
@@ -446,7 +481,13 @@ export const LeadSummarySuperAdmin = () => {
     if (selectedGranularLeadIds.length === 0) return;
     const count = selectedGranularLeadIds.length;
     if (await confirmAsync(`Permanently delete ${count} selected lead(s)?`, { danger: true, confirmLabel: 'Delete' })) {
-      const result = await granularDeleteLeads(selectedGranularLeadIds);
+      const result = await runLeadBatch({
+        title: 'Deleting leads',
+        message: `Deleting ${count.toLocaleString()} selected lead(s)…`,
+        doneText: `Deleted ${count.toLocaleString()} lead(s).`,
+        count,
+        run: (onProgress) => granularDeleteLeads(selectedGranularLeadIds, onProgress),
+      });
       if (result?.error) addToast(result.error, 'error');
       else addToast(`Deleted ${count} lead(s)`, 'success');
       setSelectedGranularLeadIds([]);
@@ -1087,7 +1128,13 @@ export const LeadSummarySuperAdmin = () => {
               if (!pickedLeadIds.length) return;
               const count = pickedLeadIds.length;
               if (await confirmAsync(`Permanently delete ${count} selected lead(s) from '${selectedFileFilter}'?`, { danger: true, confirmLabel: 'Delete' })) {
-                const result = await granularDeleteLeads(pickedLeadIds);
+                const result = await runLeadBatch({
+                  title: 'Deleting leads',
+                  message: `Deleting ${count.toLocaleString()} lead(s) of '${selectedFileFilter}'…`,
+                  doneText: `Deleted ${count.toLocaleString()} lead(s).`,
+                  count,
+                  run: (onProgress) => granularDeleteLeads(pickedLeadIds, onProgress),
+                });
                 if (result?.error) addToast(result.error, 'error');
                 else addToast(`Deleted ${count} lead(s)`, 'success');
                 setPickedLeadIds([]);
@@ -1584,13 +1631,21 @@ export const LeadSummarySuperAdmin = () => {
 const FileLeadsPanel = ({ fileName, total, loading, error, allIds, pageLeads, page, totalPages, setPage, dateRange, picked, setPicked, onReassign, onDelete, onClear }) => {
   const [from, to] = dateRange;
   const [selecting, setSelecting] = useState(false);
+  const { startProgress } = useProgress();
   const pickedSet = useMemo(() => new Set(picked), [picked]);
   const allPicked = total > 0 && picked.length >= total;
   const toggle = (id) => setPicked(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
   const toggleAll = async () => {
     if (allPicked) { setPicked([]); return; }
     setSelecting(true);
-    try { setPicked(await allIds()); } catch { /* the error line below says why */ } finally { setSelecting(false); }
+    const task = total > 2000
+      ? startProgress({ title: 'Selecting leads', message: `Selecting all ${Number(total).toLocaleString()} leads of '${fileName}'…` })
+      : null;
+    try {
+      const ids = await allIds();
+      setPicked(ids);
+      task?.finish(`Selected ${ids.length.toLocaleString()} lead(s).`);
+    } catch { /* the error line below says why */ } finally { task?.close(); setSelecting(false); }
   };
   const th = { fontSize: '0.68rem', letterSpacing: '0.07em', textTransform: 'uppercase', fontWeight: 700, color: 'var(--text-muted)', padding: '0.6rem 0.75rem', whiteSpace: 'nowrap' };
   const td = { padding: '0.6rem 0.75rem', fontSize: '0.8rem', verticalAlign: 'middle' };

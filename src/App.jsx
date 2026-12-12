@@ -1,6 +1,7 @@
 import React, { Suspense, useState } from 'react';
 import { CRMProvider, useCRM } from './context/CRMContext';
 import { ToastProvider, useToast } from './components/ToastNotification';
+import { ProgressProvider } from './components/ProgressPopup';
 import { ConfirmDialogHost } from './components/ConfirmDialog';
 import { LoginDisclaimerModal } from './components/LoginDisclaimerModal';
 import { ServiceSuspendedScreen, useServiceSuspension } from './components/ServiceSuspendedScreen';
@@ -439,10 +440,12 @@ const AppContent = () => {
 export function App() {
   return (
     <ToastProvider>
-      <CRMProvider>
-        <AppContent />
-        <ConfirmDialogHost />
-      </CRMProvider>
+      <ProgressProvider>
+        <CRMProvider>
+          <AppContent />
+          <ConfirmDialogHost />
+        </CRMProvider>
+      </ProgressProvider>
     </ToastProvider>
   );
 }
