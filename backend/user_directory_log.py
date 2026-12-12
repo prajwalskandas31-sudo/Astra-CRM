@@ -13,10 +13,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 try:
     from backend import store
-    from backend.auth import get_current_user, is_admin
+    from backend.auth import get_current_user, is_admin, is_dev_owner, present_role
 except ImportError:
     import store
-    from auth import get_current_user, is_admin
+    from auth import get_current_user, is_admin, is_dev_owner, present_role
 
 COLLECTION = "userDirectoryLog"  # server-only (not in sync.POLICIES)
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -171,5 +171,9 @@ def list_log(dateFrom: str = Query("", alias="from", max_length=10), dateTo: str
     entries = [e for e in store.all(COLLECTION)
                if (not dateFrom or e.get("date", "") >= dateFrom) and (not dateTo or e.get("date", "") <= dateTo)
                and (not userId or e.get("userId") == userId)]
+    if not is_dev_owner(current_user):
+        # The hidden dev-super-admin: nothing done TO it is listed, and its real role is never shown
+        hidden = {u["id"] for u in store.all("users") if is_dev_owner(u)}
+        entries = [{**e, "byRole": present_role(e.get("byRole"))} for e in entries if e.get("userId") not in hidden]
     entries.sort(key=lambda e: e.get("at", ""), reverse=True)
     return {"entries": entries[:MAX_RETURNED], "total": len(entries), "truncated": len(entries) > MAX_RETURNED}

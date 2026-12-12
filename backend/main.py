@@ -1342,6 +1342,7 @@ def get_user_documents(user_id: str, current_user: dict = Depends(get_current_us
     user = _user(user_id)
     if not user or (user["id"] != current_user["id"] and not is_admin(current_user)):
         raise HTTPException(status_code=404, detail="User not found")
+    _guard_dev_owner(user, current_user)
     return user.get("documents", [])
 
 @app.post("/api/users/{user_id}/documents")
@@ -1349,6 +1350,7 @@ def upload_user_document(user_id: str, req: UserDocumentUpload, current_user: di
     user = _user(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    _guard_dev_owner(user, current_user)
     before = copy.deepcopy(user)
     if "documents" not in user:
         user["documents"] = []
@@ -1382,6 +1384,7 @@ def delete_user_document(user_id: str, doc_id: str, current_user: dict = Depends
     user = _user(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    _guard_dev_owner(user, current_user)
     docs = user.get("documents", [])
     doc = next((d for d in docs if d["id"] == doc_id), None)
     if not doc:

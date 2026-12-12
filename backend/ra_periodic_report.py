@@ -28,14 +28,14 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 try:
     from backend import store, audit_report, reports
-    from backend.auth import get_current_user, granted_features
+    from backend.auth import get_current_user, granted_features, is_dev_owner
     from backend.running_account import IST
     from backend.sync import INDIAN_STATES
 except ImportError:
     import store
     import audit_report
     import reports
-    from auth import get_current_user, granted_features
+    from auth import get_current_user, granted_features, is_dev_owner
     from running_account import IST
     from sync import INDIAN_STATES
 
@@ -190,7 +190,7 @@ def auto_values(period: str) -> dict:
     profile = reports.company_profile()
     accounts = [a for a in (profile.get("bankAccounts") or []) if isinstance(a, dict)]
     branches = [b for b in store.all("branches") if isinstance(b, dict)]
-    users = [u for u in store.all("users") if _text(u.get("status")) != "Inactive"]
+    users = [u for u in store.all("users") if _text(u.get("status")) != "Inactive" and not is_dev_owner(u)]
     # Point 35: every Ready report in the Research Reports Block whose call falls in the half (test reports too,
     # as the block lists them); Held / Queued reports are not counted
     ready = [r for r in store.all(reports.REPORTS)
