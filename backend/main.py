@@ -43,6 +43,7 @@ try:
     from backend import user_snapshot
     from backend import user_directory_log
     from backend import research_recommendations
+    from backend import audit
     from backend.db_init import init_database
 except ImportError:
     import store
@@ -78,6 +79,7 @@ except ImportError:
     import user_snapshot
     import user_directory_log
     import research_recommendations
+    import audit
     from db_init import init_database
 
 
@@ -167,11 +169,19 @@ app.include_router(user_nism.router)
 app.include_router(user_snapshot.router)
 app.include_router(user_directory_log.router)
 app.include_router(research_recommendations.router)
+app.include_router(audit.router)
+# Audit Logs: outermost, so it sees every request (including ones the kill-switch gate refuses)
+app.add_middleware(audit.AuditMiddleware)
 
 
 # Warm the kill-switch entitlement cache once at boot (off the request path), so a freshly
 # enrolled deployment serves with a real status instead of briefly failing closed. No-op when
 # the deployment is not enrolled (no CONTROL_PLANE_* env).
+@app.on_event("startup")
+def start_audit_retention():
+    audit.start_pruner()   # Audit Logs keep 1 year; the clean-up runs at start and daily
+
+
 @app.on_event("startup")
 def warm_entitlement():
     entitlement.warm()
@@ -445,21 +455,34 @@ def login(req: LoginRequest, request: Request):
     # sign-in (no password reset is needed or offered); guessing from many addresses still meets the per-IP limit.
     account = f"acct:{user['id']}" if user else f"acct:unknown:{_normalize_identifier(req.email)}"
     account_key = f"{account}|{ip_key}"
-    check_not_locked(ip_key, account_key)
+    typed = (req.email or "")[:120]
+    try:
+        check_not_locked(ip_key, account_key)
+    except HTTPException:
+        audit.record("login_blocked", f"Sign-in blocked (too many failed attempts) for '{typed}'",
+                     actor=audit._actor_of(user), status=429)
+        raise
     # Guessing spread over many addresses: after ACCOUNT_WIDE_FAILURES for one account, only addresses that have
     # signed in to it successfully before may keep trying (the real user's own office / home stays open)
     known_key = f"{user['id']}|{ip_key}" if user else ""
     if (len(auth_recent_failures(account)) >= ACCOUNT_WIDE_FAILURES
             and not (known_key and store.get(KNOWN_LOGIN_ADDRESSES, known_key))):
+        audit.record("login_blocked", f"Sign-in blocked (account-wide limit) for '{typed}'",
+                     actor=audit._actor_of(user), status=429)
         raise HTTPException(status_code=429, detail="Too many failed attempts. Try again in 15 minutes.")
 
     if not user or not verify_password(req.password, user.get("passwordHash")):
         record_failure(ip_key, account_key, account)
+        audit.record("login_failed", f"Failed sign-in for '{typed}'" + ("" if user else " (no such user)"),
+                     actor=audit._actor_of(user), status=401)
         raise HTTPException(status_code=401, detail="Invalid credentials. Check your username/email/mobile and password.")
 
     if user["status"] != "Active":
+        audit.record("login_failed", f"Sign-in refused: account is {user['status']}", actor=audit._actor_of(user), status=403)
         raise HTTPException(status_code=403, detail="Account is disabled/inactive. Contact Super Admin.")
 
+    audit.set_actor(user)
+    audit.record("login", f"{user.get('name') or user['id']} signed in (as '{typed}')", actor=audit._actor_of(user), status=200)
     clear_failures(account_key)
     store.put(KNOWN_LOGIN_ADDRESSES, known_key, {"id": known_key, "at": datetime.utcnow().isoformat()})
     token = create_access_token(user)

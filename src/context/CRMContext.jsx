@@ -13,6 +13,7 @@ import { buildPaidClient, defaultSegmentsForService, disableTelegram, isTenureOv
 import { API_BASE_URL, isBackendEnabled, isBackendAuthoritative, readErrorDetail } from '../services/backendConfig';
 import { isUnassignedLead } from '../lib/teamScope';
 import { useServerSync } from '../services/serverSync';
+import { installAuditHooks, logSignOut } from '../services/auditClient';
 import { eSignBlockReason, REJECTED_DISPOSITION } from '../lib/clientInfoLock';
 
 // Which crm_* keys this browser held before the app wrote anything (the server import needs to know
@@ -913,6 +914,18 @@ export const TELEGRAM_REVIEW_STATUS = 'Awaiting Telegram Approval';
 
 export const CRMProvider = ({ children }) => {
   const [authToken, setAuthToken] = useState(localStorage.getItem('crm_token') || '');
+  // Audit Logs: only the server knows who may see them (the dev-super-admin; everyone else gets 404)
+  const [auditLogsAccess, setAuditLogsAccess] = useState(null);   // null while asking
+  useEffect(() => { installAuditHooks(); }, []);
+  useEffect(() => {
+    if (!authToken || !isBackendEnabled()) { setAuditLogsAccess(false); return undefined; }
+    setAuditLogsAccess(null);
+    let live = true;
+    fetch(`${API_BASE_URL}/audit-logs/access`, { headers: { Authorization: `Bearer ${authToken}` } })
+      .then(res => { if (live) setAuditLogsAccess(res.ok); })
+      .catch(() => { if (live) setAuditLogsAccess(false); });
+    return () => { live = false; };
+  }, [authToken]);
   const [currentUser, setCurrentUser] = useState(() => {
     const savedToken = localStorage.getItem('crm_token');
     const saved = localStorage.getItem('crm_user');
@@ -1058,6 +1071,7 @@ export const CRMProvider = ({ children }) => {
 
   /** Whether a user (by default the signed-in one) has a feature: always decided by THAT user's role. */
   const hasPermission = (featureId, targetUserId = null) => {
+    if (featureId === 'audit-logs') return auditLogsAccess && (!targetUserId || targetUserId === currentUser?.id);
     const self = !targetUserId || targetUserId === currentUser?.id;
     if (self) {
       if (currentUser?.role === 'Super Admin') return true;
@@ -1872,6 +1886,7 @@ export const CRMProvider = ({ children }) => {
   };
 
   const handleLogout = () => {
+    logSignOut();   // recorded in Audit Logs (sent before the token is forgotten)
     setAuthUser(null);
     setAuthToken('');
     setCurrentUser(null);
@@ -3932,6 +3947,7 @@ export const CRMProvider = ({ children }) => {
       fulfillLeadRequest,
       allocateLeadsByLanguage,
       syncProblem,
+      auditLogsAccess,
       discardLeadRequest,
       deleteAssignmentFiles,
       reassignAssignmentFile,

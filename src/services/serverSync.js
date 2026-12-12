@@ -16,6 +16,10 @@ const POLL_MS = 5000;
 const HIDDEN_POLL_MS = 30000;
 const FULL_RESYNC_MS = 10 * 60 * 1000;
 const PUSH_DEBOUNCE_MS = 600;
+const RENDER_WAIT_MS = 10000;         // longest a push waits for the screens to take in a pull
+const MASS_DELETE_MIN = 200;          // deleting more than this many records of one list
+const MASS_DELETE_SHARE = 0.2;        // and more than this share of it
+const MASS_DELETE_CONFIRM_MS = 15000; // must still be true this long after first seen before it is sent
 const PUSH_CHUNK = 2000;            // records per request (the server accepts up to 5000)
 const PUSH_CHUNK_CHARS = 8_000_000;  // and roughly this much JSON (nginx accepts 25 MB)
 
@@ -100,6 +104,10 @@ const fromDocs = (spec, docs) => {
 export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRejected, controlRef }) => {
   const specsRef = useRef(collections);
   specsRef.current = collections;
+  // Counts renders: specsRef holds the values of the latest render, so a render after a pull means the screens
+  // (and specsRef) have the pulled records
+  const renders = useRef(0);
+  renders.current += 1;
   const optsRef = useRef({ token, isSuperAdmin, onRejected });
   optsRef.current = { token, isSuperAdmin, onRejected };
 
@@ -122,6 +130,26 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
   const namesKey = names.join(',');
 
   const headers = () => ({ 'Content-Type': 'application/json', Authorization: `Bearer ${optsRef.current.token}` });
+
+  // A pull updates the baselines at once, but the screens only get the new records on React's next render (seconds
+  // with 200,000 leads). A push in between would compare the OLD screen data with the NEW baselines and send every
+  // missing record as a delete (12 Dec 2026: a fresh sign-in deleted all 200,000 test leads, then re-created them)
+  // or send old copies back over newer ones. So no push runs until a render has happened since the last pull
+  // (at most RENDER_WAIT_MS, in case a pull changed nothing and React skipped the render).
+  const markUnrendered = () => {
+    const s = state.current;
+    if (s.pulledAtRender === undefined) s.pulledAtRender = renders.current;
+    s.pulledAt = Date.now();
+  };
+  const waitingForRender = () => {
+    const s = state.current;
+    if (s.pulledAtRender === undefined) return false;
+    if (renders.current > s.pulledAtRender || Date.now() - s.pulledAt > RENDER_WAIT_MS) {
+      s.pulledAtRender = undefined;
+      return false;
+    }
+    return true;
+  };
 
   const applyPull = (body) => {
     const s = state.current;
@@ -150,6 +178,7 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
         baseline.clear();
         serverDocs.forEach(d => baseline.set(d.id, toJson(d)));
         const value = fromDocs(spec, serverDocs);
+        markUnrendered();
         spec.setValue(spec.kind === 'map' && spec.defaults ? { ...spec.defaults, ...value } : value);
         return;
       }
@@ -157,6 +186,7 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
       const items = change.items || [];
       const deleted = new Set(change.deleted || []);
       if (!items.length && !deleted.size) return;
+      markUnrendered();
       spec.setValue(prev => {
         // Only the local copies of the incoming records are needed (not a lookup of every record: that took
         // about a second per poll with 200,000 leads)
@@ -226,6 +256,7 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
     const s = state.current;
     if (!s.ready || s.needFull) return;
     if (s.pushing) { s.pushAgain = true; return; }
+    if (waitingForRender()) { schedulePush(250); return; }
     const pending = [];  // [name, doc|null, id]
     names.forEach(name => {
       const spec = specsRef.current[name];
@@ -262,7 +293,21 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
           const id = item && typeof item === 'object' ? (item.id ?? (spec.key ? spec.key(item) : undefined)) : undefined;
           if (typeof id === 'string' && id) present.add(id);
         });
-        baseline.forEach((_, id) => { if (!present.has(id)) pending.push([name, null, id]); });
+        const removed = [];
+        baseline.forEach((_, id) => { if (!present.has(id)) removed.push(id); });
+        // Second guard: deleting a large share of a list is only sent when a later check (15 s on) still finds it
+        // gone, so a screen that was briefly empty can never wipe the server
+        const mass = removed.length > MASS_DELETE_MIN && removed.length > baseline.size * MASS_DELETE_SHARE;
+        const seen = (s.massDelete || (s.massDelete = {}))[name];
+        if (mass && !(seen && Date.now() - seen >= MASS_DELETE_CONFIRM_MS)) {
+          if (!seen) s.massDelete[name] = Date.now();
+          console.warn(`CRM sync: holding ${removed.length} ${name} deletions until they are confirmed`);
+        } else {
+          delete s.massDelete[name];
+          removed.forEach(id => pending.push([name, null, id]));
+        }
+      } else if (s.massDelete) {
+        delete s.massDelete[name];
       }
     });
     if (!pending.length) return;

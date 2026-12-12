@@ -34,6 +34,18 @@ _owner_fns: dict[str, Callable[[dict], Optional[str]]] = {}
 _key_fns: dict[str, tuple[str, Callable[[dict], Iterable[tuple[str, str]]]]] = {}
 _keys_ready: set = set()
 
+# Audit Logs (backend/audit.py): every saved change is offered to this listener inside the same transaction, with the
+# record's previous data, so the log can never miss a write or record one that was rolled back.
+AUDIT_INDEXES = (("audit_log_at", "at"), ("audit_log_actor", "actor_id, id"), ("audit_log_record", "collection, record_id, id"),
+                 ("audit_log_action", "action, id"))
+_write_listener = None   # object with wants(collection) -> bool, wants_old(collection) -> bool, written(conn, db, collection, changes)
+
+
+def set_write_listener(listener) -> None:
+    global _write_listener
+    _write_listener = listener
+
+
 _current: contextvars.ContextVar = contextvars.ContextVar("crm_store_tx", default=None)
 _init_lock = threading.Lock()
 _backend = None
@@ -126,6 +138,12 @@ class _Postgres:
             conn.execute("CREATE INDEX IF NOT EXISTS record_keys_lookup ON record_keys (kind, value, collection)")
             conn.execute("CREATE INDEX IF NOT EXISTS record_keys_by_record ON record_keys (collection, id)")
             conn.execute("CREATE TABLE IF NOT EXISTS record_keys_built (collection TEXT PRIMARY KEY, version TEXT NOT NULL)")
+            conn.execute("""CREATE TABLE IF NOT EXISTS audit_log (
+                id BIGSERIAL PRIMARY KEY, at TEXT NOT NULL, actor_id TEXT, actor_name TEXT, actor_role TEXT,
+                ip TEXT, user_agent TEXT, method TEXT, path TEXT, action TEXT NOT NULL, collection TEXT, record_id TEXT,
+                summary TEXT, changes TEXT, status INTEGER, request_id TEXT)""")
+            for name, cols in AUDIT_INDEXES:
+                conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON audit_log ({cols})")
 
 
 class _SQLite:
@@ -195,6 +213,12 @@ class _SQLite:
             conn.execute("CREATE INDEX IF NOT EXISTS record_keys_lookup ON record_keys (kind, value, collection)")
             conn.execute("CREATE INDEX IF NOT EXISTS record_keys_by_record ON record_keys (collection, id)")
             conn.execute("CREATE TABLE IF NOT EXISTS record_keys_built (collection TEXT PRIMARY KEY, version TEXT NOT NULL)")
+            conn.execute("""CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor_id TEXT, actor_name TEXT, actor_role TEXT,
+                ip TEXT, user_agent TEXT, method TEXT, path TEXT, action TEXT NOT NULL, collection TEXT, record_id TEXT,
+                summary TEXT, changes TEXT, status INTEGER, request_id TEXT)""")
+            for name, cols in AUDIT_INDEXES:
+                conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON audit_log ({cols})")
 
 
 def backend():
@@ -438,12 +462,19 @@ def put_pairs(collection: str, pairs: list) -> int:
     db = backend()
     with transaction():
         with _conn() as conn:
-            previous = {}
+            listener = _write_listener if _write_listener is not None and _write_listener.wants(collection) else None
+            with_old = listener is not None and listener.wants_old(collection)
+            previous, old_data, was_live = {}, {}, set()
             for chunk in _chunks([rid for rid, _ in pairs]):
                 rows = conn.execute(db.sql(
-                    f"SELECT id, owner, deleted FROM records WHERE collection = ? AND id IN ({', '.join('?' for _ in chunk)})"),
+                    f"SELECT id, owner, deleted{', data' if with_old else ''} FROM records WHERE collection = ? AND id IN ({', '.join('?' for _ in chunk)})"),
                     tuple([collection, *chunk])).fetchall()
-                previous.update((rid, (owner, deleted)) for rid, owner, deleted in rows)
+                for row in rows:
+                    previous[row[0]] = (row[1], row[2])
+                    if not row[2]:
+                        was_live.add(row[0])
+                    if with_old and not row[2]:
+                        old_data[row[0]] = row[3]
             now, rows, moves = _now(), [], []
             for (rid, data), seq in zip(pairs, db.next_seqs(conn, len(pairs))):
                 owner = owner_of(collection, data)
@@ -466,6 +497,11 @@ def put_pairs(collection: str, pairs: list) -> int:
                 keys = [k for rid, data in latest.items() for k in _keys_of(collection, rid, data)]
                 if keys:
                     cur.executemany(db.sql("INSERT INTO record_keys (kind, value, collection, id) VALUES (?, ?, ?, ?)"), keys)
+            if listener is not None:
+                # old data None = a new record; {} = it existed but its old data was not loaded (file contents)
+                listener.written(conn, db, collection, [
+                    (rid, db.load(old_data[rid]) if rid in old_data else ({} if rid in was_live else None), data)
+                    for rid, data in dict(pairs).items()])
     return len(pairs)
 
 
@@ -485,12 +521,16 @@ def delete_many(collection: str, record_ids: Iterable[str]) -> list:
     ids = list(dict.fromkeys(record_ids))
     with transaction():
         with _conn() as conn:
-            live = []
+            listener = _write_listener if _write_listener is not None and _write_listener.wants(collection) else None
+            with_old = listener is not None and listener.wants_old(collection)
+            live, old_data = [], {}
             for chunk in _chunks(ids):
                 rows = conn.execute(db.sql(
-                    f"SELECT id FROM records WHERE collection = ? AND deleted = ? AND id IN ({', '.join('?' for _ in chunk)})"),
+                    f"SELECT id{', data' if with_old else ''} FROM records WHERE collection = ? AND deleted = ? AND id IN ({', '.join('?' for _ in chunk)})"),
                     tuple([collection, False, *chunk])).fetchall()
                 live += [r[0] for r in rows]
+                if with_old:
+                    old_data.update((r[0], r[1]) for r in rows)
             if live:
                 now = _now()
                 conn.cursor().executemany(
@@ -498,6 +538,9 @@ def delete_many(collection: str, record_ids: Iterable[str]) -> list:
                     [(True, seq, now, collection, rid) for rid, seq in zip(live, db.next_seqs(conn, len(live)))])
                 if collection in _key_fns:
                     _drop_keys(conn, collection, live)
+                if listener is not None:
+                    listener.written(conn, db, collection,
+                                     [(rid, db.load(old_data[rid]) if rid in old_data else {}, None) for rid in live])
     return live
 
 
