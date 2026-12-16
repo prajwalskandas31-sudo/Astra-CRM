@@ -90,3 +90,36 @@ def test_an_executive_cannot_allocate(crm, sa):
     left = len(pool(crm))
     res = allocate(crm, crm.token(EXEC), 5)
     assert res.status_code == 403 and len(pool(crm)) == left
+
+
+SRC_LANG = "QA-SrcLang"   # its own language, so these leads never mix with the pool above
+
+
+def test_source_file_counts_and_assigns_only_that_files_leads(crm, sa):
+    crm.store.put_many("leads", [lead(1000 + i, language=SRC_LANG, sourceFileName="dec-a.xlsx") for i in range(6)]
+                       + [lead(1100 + i, language=SRC_LANG, sourceFileName="dec-b.xlsx") for i in range(4)]
+                       + [lead(1200 + i, language="QA-Other", sourceFileName="dec-a.xlsx") for i in range(3)])
+    counts = crm.client.get("/api/leads/pool/file-languages", params={"file": "dec-a.xlsx"}, headers=bearer(sa))
+    assert counts.status_code == 200, counts.text
+    assert counts.json()["total"] == 9
+    assert counts.json()["byLanguage"] == {SRC_LANG.lower(): 6, "qa-other": 3}
+
+    res = allocate(crm, sa, 4, language=SRC_LANG, sourceFile="dec-b.xlsx")
+    assert res.status_code == 200, res.text
+    got = [crm.store.get("leads", lid) for lid in res.json()["leadIds"]]
+    assert len(got) == 4 and {l["sourceFileName"] for l in got} == {"dec-b.xlsx"}
+    assert res.json()["remainingUnassigned"] == 0
+    assert "file dec-b.xlsx" in got[0]["history"][-1]["text"]
+
+    # dec-b.xlsx has none left; dec-a.xlsx's leads were not touched
+    more = allocate(crm, sa, 1, language=SRC_LANG, sourceFile="dec-b.xlsx")
+    assert more.status_code == 400 and "dec-b.xlsx" in more.json()["detail"]
+    assert crm.client.get("/api/leads/pool/file-languages", params={"file": "dec-a.xlsx"},
+                          headers=bearer(sa)).json()["byLanguage"][SRC_LANG.lower()] == 6
+    too_many = allocate(crm, sa, 7, language=SRC_LANG, sourceFile="dec-a.xlsx")
+    assert too_many.status_code == 400 and "Only 6" in too_many.json()["detail"]
+
+
+def test_file_languages_needs_the_lead_screens(crm, sa):
+    res = crm.client.get("/api/leads/pool/file-languages", params={"file": "dec-a.xlsx"}, headers=bearer(crm.token(EXEC)))
+    assert res.status_code == 403

@@ -49,7 +49,9 @@ export const BULK_COLUMNS = [
   { key: 'commissionPercent', header: 'Commission %', aliases: ['commission', 'commissionpercentage'] },
   { key: 'fixedSalary', header: 'Fixed Salary', aliases: ['salary', 'fixedsalaryvalue'] },
   { key: 'targetValue', header: 'Target', aliases: ['targetvalue'] },
-  { key: 'incentivePercent', header: 'Incentive %', aliases: ['incentive', 'incentivepercentage'] }
+  { key: 'incentivePercent', header: 'Incentive %', aliases: ['incentive', 'incentivepercentage'] },
+  // "Laptop: SN-4471; SIM Card: 9876543210; ID Card" (asset names from the Asset List, each with an optional device ID)
+  { key: 'companyAssets', header: 'Company Assets', aliases: ['companyassetsprovided', 'assets', 'assetsprovided'] }
 ];
 // The original template, used when a file has no header row
 const LEGACY_ORDER = ['name', 'mobile', 'email', 'role', 'reportingTo', 'employeeId', 'bankAccountNumber', 'ifscCode',
@@ -126,7 +128,7 @@ export const readRows = (text) => {
  * rules plus the server's), so nothing is sent until every row is right.
  *   users: the existing users; branches: Branch Profiles; defaults: { branchId, password }; roles: allowed role names
  */
-export const buildRecords = (rows, { users = [], branches = [], defaults = {}, roles = [] } = {}) => {
+export const buildRecords = (rows, { users = [], branches = [], defaults = {}, roles = [], assets = [] } = {}) => {
   const existing = {
     name: new Set(users.map(u => String(u.name || '').trim().toLowerCase())),
     email: new Set(users.map(u => String(u.email || '').trim().toLowerCase())),
@@ -215,6 +217,9 @@ export const buildRecords = (rows, { users = [], branches = [], defaults = {}, r
       } else payDetails[key] = n;
     });
 
+    const assetCell = parseCompanyAssets(v('companyAssets'), assets);
+    errors.push(...assetCell.errors);
+
     let branchId = defaults.branchId || '';
     let unknownBranch = '';
     if (v('branch')) {
@@ -231,10 +236,34 @@ export const buildRecords = (rows, { users = [], branches = [], defaults = {}, r
         aadhaarNumber, panNumber, uanNumber, currentAddress: v('currentAddress'), correspondenceAddress: v('correspondenceAddress'),
         education, bankAccountNumber: v('bankAccountNumber'), ifscCode, bankNameAndBranch: v('bankNameAndBranch'),
         familyReferenceNumber: v('familyReferenceNumber'), referredBy: v('referredBy'), branchId,
-        payType, payDetails, nism: {}, companyAssets: [], documents: [], customFieldValues: {}
+        payType, payDetails, nism: {}, companyAssets: assetCell.ids, companyAssetDeviceIds: assetCell.deviceIds,
+        documents: [], customFieldValues: {}
       }
     };
   });
+};
+
+/**
+ * "Laptop: SN-4471; SIM Card | ID Card: EMP-9" -> { ids, deviceIds, errors } against the Asset List [{id, name}].
+ * Items are split on ';' or '|'; text after the first ':' is that device's ID.
+ */
+export const parseCompanyAssets = (cell, assetList = []) => {
+  const ids = [];
+  const deviceIds = {};
+  const errors = [];
+  String(cell || '').split(/[;|]/).map(x => x.trim()).filter(Boolean).forEach(item => {
+    const at = item.indexOf(':');
+    const name = (at >= 0 ? item.slice(0, at) : item).trim();
+    const deviceId = (at >= 0 ? item.slice(at + 1) : '').trim();
+    const asset = assetList.find(a => String(a.name || '').trim().toLowerCase() === name.toLowerCase());
+    if (!asset) { errors.push(`Company Asset "${name}" is not in the Asset List`); return; }
+    if (ids.includes(asset.id)) { errors.push(`Company Asset "${asset.name}" is listed twice`); return; }
+    if (deviceId.length > 100) { errors.push(`Device ID for "${asset.name}" is longer than 100 characters`); return; }
+    ids.push(asset.id);
+    if (deviceId) deviceIds[asset.id] = deviceId;
+  });
+  if (ids.length > 10) errors.push('At most 10 Company Assets per user');
+  return { ids, deviceIds, errors };
 };
 
 const RANK = { 'Super Admin': 0, Admin: 1, Manager: 2, 'Team Leader': 3, 'Team Lead': 3 };
@@ -250,7 +279,8 @@ export const templateRows = () => {
     currentAddress: 'HSR Layout, Bengaluru', correspondenceAddress: '', education: 'Graduate',
     bankAccountNumber: '91234567890127', ifscCode: 'HDFC0000456', bankNameAndBranch: 'HDFC Bank, HSR Layout Branch',
     familyReferenceNumber: '+91 98765 43223', referredBy: 'Priya Nair (TL-201)', branch: '', payType: 'Salary plus Incentives',
-    commissionPercent: '', fixedSalary: '25000', targetValue: '300000', incentivePercent: '2.5'
+    commissionPercent: '', fixedSalary: '25000', targetValue: '300000', incentivePercent: '2.5',
+    companyAssets: ''
   };
   return [Object.fromEntries(BULK_COLUMNS.map(c => [c.header, example[c.key] ?? '']))];
 };

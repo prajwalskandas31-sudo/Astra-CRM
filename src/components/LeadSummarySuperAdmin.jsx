@@ -32,6 +32,7 @@ import {
   Hash
 } from 'lucide-react';
 import { confirmAsync } from './ConfirmDialog';
+import { isUnassignedLead } from '../lib/teamScope';
 import { buildLeadIndex, unassignedCountFor, assignedCountFor, batchLeads, LARGE_BATCH, ADMIN_TARGET_ROLES } from '../lib/leadIndex';
 
 /** The bulk-upload file a lead came from ('' for leads added one by one without a file). */
@@ -105,7 +106,8 @@ export const LeadSummarySuperAdmin = () => {
     leadPool,
     watchLeadPool,
     fetchPoolFiles,
-    fetchPoolFileLeads
+    fetchPoolFileLeads,
+    fetchPoolFileLanguages
   } = useCRM();
 
   const { addToast } = useToast();
@@ -147,6 +149,11 @@ export const LeadSummarySuperAdmin = () => {
   const [b4AssignLang, setB4AssignLang] = useState('Hindi');
   const [b4AssignQty, setB4AssignQty] = useState('10');
   const [b4AssignTargetUserId, setB4AssignTargetUserId] = useState('');
+  // Source File: assign only the leads of one uploaded file ('ALL' = any file)
+  const [b4SourceFile, setB4SourceFile] = useState('ALL');
+  const [b4FileCounts, setB4FileCounts] = useState({ total: 0, byLanguage: {}, loading: false });
+  // Live search inside Assign To User: narrows the user list as each character is typed
+  const [b4UserSearch, setB4UserSearch] = useState('');
 
   // One pass over the leads whenever they change; every count on this page reads from it (the old per-user and
   // per-batch scans of all leads made each keystroke take seconds with 50,000+ leads)
@@ -154,6 +161,12 @@ export const LeadSummarySuperAdmin = () => {
   const leadIndex = useMemo(() => buildLeadIndex(leads, leadPool), [leads, leadPool]);
   useEffect(() => watchLeadPool(), []);
   const [allocating, setAllocating] = useState(false);
+  /** Unassigned leads of a language, within the chosen Source File when one is picked. */
+  const b4Available = (lang) => {
+    if (b4SourceFile === 'ALL') return unassignedCountFor(leadIndex, lang);
+    const key = String(lang || '').trim().toLowerCase();
+    return key === 'all' ? b4FileCounts.total : (b4FileCounts.byLanguage[key] || 0);
+  };
 
   const languagesList = ['English', 'Hindi', 'Kannada', 'Tamil', 'Telugu', 'Marathi', 'Malayalam', 'Bengali'];
 
@@ -185,19 +198,20 @@ export const LeadSummarySuperAdmin = () => {
       addToast('Validation: Selected user not found.', 'error');
       return;
     }
-    const availableCount = unassignedCountFor(leadIndex, b4AssignLang);
+    const availableCount = b4Available(b4AssignLang);
+    const ofFile = b4SourceFile !== 'ALL' ? ` from '${b4SourceFile}'` : '';
     if (availableCount === 0) {
-      addToast(`Quantity Validation: There are no unassigned ${b4AssignLang} leads to assign.`, 'error');
+      addToast(`Quantity Validation: There are no unassigned ${b4AssignLang} leads${ofFile} to assign.`, 'error');
       return;
     }
     if (qty > availableCount) {
-      addToast(`Quantity Validation: Cannot allocate ${qty} lead(s). Only ${availableCount} unassigned ${b4AssignLang} lead(s) are available.`, 'error');
+      addToast(`Quantity Validation: Cannot allocate ${qty} lead(s). Only ${availableCount} unassigned ${b4AssignLang} lead(s)${ofFile} are available.`, 'error');
       return;
     }
     // A big batch, or one to an admin account, is checked once more: on 12 Dec 9,000 leads went to the Super Admin by mistake
     if (qty >= LARGE_BATCH || ADMIN_TARGET_ROLES.has(targetUser.role)) {
       const ok = await confirmAsync(
-        `Assign ${qty.toLocaleString('en-IN')} ${b4AssignLang} lead(s) to ${targetUser.name} (${targetUser.role})?`,
+        `Assign ${qty.toLocaleString('en-IN')} ${b4AssignLang} lead(s)${ofFile} to ${targetUser.name} (${targetUser.role})?`,
         { confirmLabel: 'Assign' });
       if (!ok) return;
     }
@@ -205,14 +219,16 @@ export const LeadSummarySuperAdmin = () => {
     setAllocating(true);
     const task = startProgress({ title: 'Assigning leads', message: `Assigning ${qty.toLocaleString()} ${b4AssignLang} lead(s) to ${targetUser.name}…` });
     try {
-      const result = await allocateLeadsByLanguage(b4AssignLang, qty, b4AssignTargetUserId);
+      const result = await allocateLeadsByLanguage(b4AssignLang, qty, b4AssignTargetUserId,
+        { sourceFile: b4SourceFile !== 'ALL' ? b4SourceFile : undefined });
       if (!result?.success) {
         task.close();
         addToast(result?.error || 'Lead allocation failed. Nothing was assigned.', 'error');
         return;
       }
       task.finish(`Assigned ${Number(result.assigned).toLocaleString()} lead(s) to ${targetUser.name}.`);
-      addToast(`Assigned ${result.assigned} ${b4AssignLang} lead(s) to ${targetUser.name} (${targetUser.role}). Remaining unassigned: ${result.remainingUnassigned}.`, 'success');
+      addToast(`Assigned ${result.assigned} ${b4AssignLang} lead(s)${ofFile} to ${targetUser.name} (${targetUser.role}). Remaining unassigned: ${result.remainingUnassigned}.`, 'success');
+      if (b4SourceFile !== 'ALL') setB4FileReload(n => n + 1);
       if (result.remainingUnassigned > 0) {
         setB4AssignQty(String(Math.min(result.assigned, result.remainingUnassigned)));
       } else {
@@ -259,6 +275,37 @@ export const LeadSummarySuperAdmin = () => {
     () => mergePoolFiles(uploadedFilesInRange(leads, startDateFilter, endDateFilter), poolFiles, startDateFilter, endDateFilter),
     [leads, poolFiles, startDateFilter, endDateFilter]
   );
+
+  // Source File choices for Assign Leads by Language: every uploaded file that still has unassigned leads
+  const b4SourceFiles = useMemo(() => {
+    const byName = new Map();
+    if (leadPool.loaded) {
+      poolFiles.forEach(({ name, count }) => { if (name) byName.set(name, (byName.get(name) || 0) + count); });
+    } else {
+      leads.forEach(l => {
+        const name = leadSourceFile(l);
+        if (name && isUnassignedLead(l)) byName.set(name, (byName.get(name) || 0) + 1);
+      });
+    }
+    return [...byName.entries()].filter(([, n]) => n > 0).map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [poolFiles, leads, leadPool.loaded]);
+
+  const [b4FileReload, setB4FileReload] = useState(0);
+  useEffect(() => {
+    if (b4SourceFile === 'ALL') { setB4FileCounts({ total: 0, byLanguage: {}, loading: false }); return undefined; }
+    let live = true;
+    setB4FileCounts(prev => ({ ...prev, loading: true }));
+    fetchPoolFileLanguages(b4SourceFile)
+      .then(c => { if (live) setB4FileCounts({ ...c, loading: false }); })
+      .catch(err => { if (live) { setB4FileCounts({ total: 0, byLanguage: {}, loading: false }); addToast(err.message, 'error'); } });
+    return () => { live = false; };
+  }, [b4SourceFile, b4FileReload, leadPool.total, leadPool.loaded ? 0 : leads]); // hosted: the pool total changes with every allocation
+
+  // A source file that has no unassigned leads left drops back to "All files"
+  useEffect(() => {
+    if (b4SourceFile !== 'ALL' && b4SourceFiles.length > 0 && !b4SourceFiles.some(f => f.name === b4SourceFile)) setB4SourceFile('ALL');
+  }, [b4SourceFiles, b4SourceFile]);
 
   // A file picked earlier but no longer in the list (dates changed, file deleted) is let go
   useEffect(() => {
@@ -538,12 +585,19 @@ export const LeadSummarySuperAdmin = () => {
 
       {/* LANGUAGE-BASED LEAD ASSIGNMENT ENGINE (BLOCK 1 ROUTING) */}
       {(() => {
-        const currentLangAvailableCount = unassignedCountFor(leadIndex, b4AssignLang);
+        const currentLangAvailableCount = b4Available(b4AssignLang);
+        const searchNeedle = b4UserSearch.trim().toLowerCase();
+        const activeUsers = (users || []).filter(u => u.status === 'Active');
+        const matchingUsers = searchNeedle
+          ? activeUsers.filter(u => [u.name, u.role, u.employeeId, u.email].some(v => String(v || '').toLowerCase().includes(searchNeedle)))
+          : activeUsers;
+        // The picked user stays listed while it still matches; otherwise the first match is shown as picked
+        const shownTargetId = matchingUsers.some(u => u.id === b4AssignTargetUserId) ? b4AssignTargetUserId : (matchingUsers[0]?.id || '');
         const parsedQty = Number(b4AssignQty);
         const isQtyEmpty = b4AssignQty === undefined || b4AssignQty === null || String(b4AssignQty).trim() === '';
         const isQtyValid = !isQtyEmpty && Number.isInteger(parsedQty) && parsedQty > 0;
         const isQtyExceeded = isQtyValid && parsedQty > currentLangAvailableCount;
-        const canAllocate = !allocating && currentLangAvailableCount > 0 && isQtyValid && !isQtyExceeded && Boolean(b4AssignTargetUserId);
+        const canAllocate = !allocating && currentLangAvailableCount > 0 && isQtyValid && !isQtyExceeded && Boolean(shownTargetId) && shownTargetId === b4AssignTargetUserId && !(b4SourceFile !== 'ALL' && b4FileCounts.loading);
 
         return (
           <div className="card" style={{ padding: '1.25rem 1.5rem', border: '1px solid var(--border-color)' }}>
@@ -566,6 +620,32 @@ export const LeadSummarySuperAdmin = () => {
             </p>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '16px', alignItems: 'start' }}>
+              {/* Source File: which uploaded file the leads are taken from */}
+              <div className="form-group">
+                <label style={{ fontWeight: 600, fontSize: '0.82rem', display: 'flex', justifyContent: 'space-between', color: 'var(--text-main)', marginBottom: '6px' }}>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}><FileSpreadsheet size={13} /> Source File:</span>
+                  {b4SourceFile !== 'ALL' && (
+                    <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>
+                      {b4FileCounts.loading ? 'Counting…' : `${b4FileCounts.total} unassigned`}
+                    </span>
+                  )}
+                </label>
+                <select
+                  value={b4SourceFile}
+                  onChange={(e) => {
+                    setB4SourceFile(e.target.value);
+                    setB4AssignQty('');
+                  }}
+                  title={b4SourceFile !== 'ALL' ? b4SourceFile : 'Leads from every uploaded file'}
+                  style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: 'var(--text-main)', textOverflow: 'ellipsis' }}
+                >
+                  <option value="ALL">All files ({leadIndex.unassignedTotal} unassigned)</option>
+                  {b4SourceFiles.map(f => (
+                    <option key={f.name} value={f.name}>{f.name} ({f.count} unassigned)</option>
+                  ))}
+                </select>
+              </div>
+
               {/* Active Language Filter */}
               <div className="form-group">
                 <label style={{ fontWeight: 600, fontSize: '0.82rem', display: 'flex', justifyContent: 'space-between', color: 'var(--text-main)', marginBottom: '6px' }}>
@@ -579,7 +659,7 @@ export const LeadSummarySuperAdmin = () => {
                   onChange={(e) => {
                     const newLang = e.target.value;
                     setB4AssignLang(newLang);
-                    const newAvail = unassignedCountFor(leadIndex, newLang);
+                    const newAvail = b4Available(newLang);
                     if (newAvail > 0) {
                       setB4AssignQty(String(Math.min(10, newAvail)));
                     } else {
@@ -589,7 +669,7 @@ export const LeadSummarySuperAdmin = () => {
                   style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: 'var(--text-main)' }}
                 >
                   {languagesList.map(lang => {
-                    const count = unassignedCountFor(leadIndex, lang);
+                    const count = b4Available(lang);
                     return (
                       <option key={lang} value={lang}>
                         {lang} ({count} unassigned)
@@ -835,13 +915,42 @@ export const LeadSummarySuperAdmin = () => {
 
               {/* Assign To User */}
               <div className="form-group">
-                <label style={{ fontWeight: 600, fontSize: '0.82rem', color: 'var(--text-main)', marginBottom: '6px', display: 'block' }}>Assign To User:</label>
+                <label style={{ fontWeight: 600, fontSize: '0.82rem', color: 'var(--text-main)', marginBottom: '6px', display: 'flex', justifyContent: 'space-between' }}>
+                  <span>Assign To User:</span>
+                  {searchNeedle && (
+                    <span style={{ color: matchingUsers.length ? 'var(--text-muted)' : '#ef4444', fontWeight: 600 }}>
+                      {matchingUsers.length} match{matchingUsers.length === 1 ? '' : 'es'}
+                    </span>
+                  )}
+                </label>
+                <div style={{ position: 'relative', marginBottom: '6px' }}>
+                  <Search size={13} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', pointerEvents: 'none' }} />
+                  <input
+                    type="search"
+                    value={b4UserSearch}
+                    onChange={(e) => {
+                      const text = e.target.value;
+                      setB4UserSearch(text);
+                      // Pick the first match as soon as the picked user no longer matches what is typed
+                      const needle = text.trim().toLowerCase();
+                      const hits = needle
+                        ? activeUsers.filter(u => [u.name, u.role, u.employeeId, u.email].some(v => String(v || '').toLowerCase().includes(needle)))
+                        : activeUsers;
+                      if (hits.length && !hits.some(u => u.id === b4AssignTargetUserId)) setB4AssignTargetUserId(hits[0].id);
+                    }}
+                    placeholder="Type a name to search…"
+                    aria-label="Search users to assign to"
+                    style={{ width: '100%', padding: '7px 10px 7px 30px', borderRadius: '6px', background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.82rem' }}
+                  />
+                </div>
                 <select 
-                  value={b4AssignTargetUserId} 
+                  value={shownTargetId} 
                   onChange={(e) => setB4AssignTargetUserId(e.target.value)}
+                  disabled={matchingUsers.length === 0}
                   style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: 'var(--text-main)' }}
                 >
-                  {users?.filter(u => u.status === 'Active').map(u => {
+                  {matchingUsers.length === 0 && <option value="">No user matches "{b4UserSearch.trim()}"</option>}
+                  {matchingUsers.map(u => {
                     const userAssignedCount = assignedCountFor(leadIndex, u);
                     return (
                       <option key={u.id} value={u.id}>

@@ -223,7 +223,7 @@ def test_edit_validates_fields(crm, tok, edit_client):
                             ({"grossSales": "abc"}, "Gross Sales"), ({"clientState": "Atlantis"}, "State"),
                             ({"paymentDate": "2026-02-30"}, "Payment Date"), ({"clientName": " "}, "Client Name"),
                             ({"clientType": "Old Client"}, "cannot be edited"),
-                            ({"paymentModes": [{"mode": "UPI", "amount": "1"}, {"mode": "upi", "amount": "2"}]}, "twice"),
+                            ({"paymentModes": [{"mode": "UPI", "amount": "0"}, {"mode": "UPI", "amount": "2"}]}, "above 0"),
                             ({"employeeSharing": {"mode": "percentage", "values": ["150"]}}, "100")):
         res = edit(crm, tok["sa"], {"saleId": "ed-sale", "password": pw, "changes": changes})
         assert res.status_code == 400 and needle in res.json()["detail"], (changes, res.text)

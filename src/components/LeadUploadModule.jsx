@@ -115,8 +115,7 @@ export const LeadUploadModule = () => {
   const [singleForm, setSingleForm] = useState({
     contactPerson: '',
     phone: '',
-    language: 'English',
-    assignedToId: (users || []).find(u => u.status === 'Active' && u.role === 'Executive')?.id || (users || [])[0]?.id || ''
+    language: 'English'
   });
 
   useEffect(() => {
@@ -391,27 +390,30 @@ export const LeadUploadModule = () => {
       return;
     }
 
-    const assignedUser = users.find(u => u.id === singleForm.assignedToId);
+    if (!currentUser?.id) {
+      showToast('Your sign-in could not be read. Please sign in again.', 'error');
+      return;
+    }
 
-    // Add new lead with default status 'New Lead'
+    // A single-upload lead always goes to the person who uploaded it, never to anyone else
     addLead({
       contactPerson: singleForm.contactPerson,
       phone: singleForm.phone,
       language: singleForm.language,
-      assignedToId: singleForm.assignedToId,
-      assignedToName: assignedUser?.name || 'Executive'
+      assignedToId: currentUser.id,
+      assignedToName: currentUser.name,
+      uploadedByUserId: currentUser.id
     });
 
     // Sync into central master database
     addMasterRecords([{ contactPerson: singleForm.contactPerson || singleForm.phone, phone: singleForm.phone, language: singleForm.language }])
       .catch(err => showToast(`The lead was added, but its Master Data record was not: ${err.message}`, 'warning'));
 
-    showToast(`Lead '${singleForm.contactPerson}' uploaded successfully with default disposition [New Lead].`, 'success');
+    showToast(`Lead '${singleForm.contactPerson}' uploaded and assigned to you with default disposition [New Lead].`, 'success');
     setSingleForm({
       contactPerson: '',
       phone: '',
-      language: 'English',
-      assignedToId: users.find(u => u.role === 'Executive')?.id || users[0]?.id || ''
+      language: 'English'
     });
   };
 
@@ -1223,15 +1225,13 @@ export const LeadUploadModule = () => {
             </div>
 
             <div className="form-group" style={{ gridColumn: '1 / -1' }}>
-              <label style={{ fontWeight: 600 }}>Assign To User</label>
-              <select
-                value={singleForm.assignedToId}
-                onChange={(e) => setSingleForm({ ...singleForm, assignedToId: e.target.value })}
-              >
-                {users.filter(u => u.status === 'Active').map(u => (
-                  <option key={u.id} value={u.id}>{u.name} ({u.role})</option>
-                ))}
-              </select>
+              <label style={{ fontWeight: 600 }}>Assigned To</label>
+              <div style={{ padding: '9px 12px', borderRadius: '8px', background: 'var(--bg-input)', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontSize: '0.86rem' }}>
+                {currentUser?.name || 'You'}{currentUser?.role ? ` (${currentUser.role})` : ''} — you
+              </div>
+              <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '4px', display: 'block' }}>
+                A lead you add here is always assigned to you.
+              </span>
             </div>
 
             <div className="form-group" style={{ gridColumn: '1 / -1', marginTop: '10px' }}>

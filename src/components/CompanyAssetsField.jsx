@@ -4,9 +4,12 @@ import { useCRM, MAX_COMPANY_ASSETS } from '../context/CRMContext';
 import { useToast } from './ToastNotification';
 import { confirmAsync } from './ConfirmDialog';
 
-// "Company Assets Provided" in Add / Edit User: pick from a dropdown of up to 10 asset items.
+// "Company Assets Provided" in Add / Edit User: pick from a dropdown of up to 10 asset items, each with an
+// optional ID for the device handed over (serial number, IMEI, asset tag).
 // A Super Admin can add, rename and remove those items from the same place.
-export const CompanyAssetsField = ({ value = [], onChange }) => {
+export const ASSET_DEVICE_ID_MAX = 100;   // backend/main.py ASSET_DEVICE_ID_MAX
+
+export const CompanyAssetsField = ({ value = [], onChange, deviceIds = {}, onDeviceIdsChange }) => {
   const {
     companyAssets = [],
     addCompanyAsset,
@@ -32,7 +35,14 @@ export const CompanyAssetsField = ({ value = [], onChange }) => {
     if (id && !selected.includes(id)) onChange([...selected, id]);
   };
 
-  const remove = (id) => onChange(selected.filter(x => x !== id));
+  const remove = (id) => {
+    onChange(selected.filter(x => x !== id));
+    if (onDeviceIdsChange && deviceIds?.[id] !== undefined) {
+      const { [id]: _gone, ...rest } = deviceIds;
+      onDeviceIdsChange(rest);
+    }
+  };
+  const setDeviceId = (id, text) => onDeviceIdsChange?.({ ...(deviceIds || {}), [id]: text });
 
   const handleAdd = () => {
     const res = addCompanyAsset(newName);
@@ -88,30 +98,44 @@ export const CompanyAssetsField = ({ value = [], onChange }) => {
       </select>
 
       {selected.length > 0 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '8px' }}>
           {selected.map(id => {
             const name = nameOf(id);
             return (
-              <span
-                key={id}
-                className="badge"
-                style={{
-                  display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '4px 8px',
-                  background: 'var(--accent-soft)', border: '1px solid var(--accent-border)',
-                  color: name ? 'var(--text-primary)' : 'var(--text-muted)', fontSize: '0.76rem'
-                }}
-              >
-                {name || '(removed asset)'}
+              <div key={id} style={{ display: 'grid', gridTemplateColumns: 'minmax(110px, 180px) minmax(0, 1fr) auto', gap: '8px', alignItems: 'center' }}>
+                <span
+                  className="badge"
+                  style={{
+                    display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '6px 8px', justifyContent: 'flex-start',
+                    background: 'var(--accent-soft)', border: '1px solid var(--accent-border)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    color: name ? 'var(--text-primary)' : 'var(--text-muted)', fontSize: '0.76rem'
+                  }}
+                  title={name || '(removed asset)'}
+                >
+                  <Package size={12} /> {name || '(removed asset)'}
+                </span>
+                {onDeviceIdsChange ? (
+                  <input
+                    type="text"
+                    value={deviceIds?.[id] || ''}
+                    onChange={e => setDeviceId(id, e.target.value)}
+                    maxLength={ASSET_DEVICE_ID_MAX}
+                    placeholder="Device ID / Serial No. (optional)"
+                    aria-label={`Device ID for ${name || 'asset'}`}
+                    style={{ fontSize: '0.8rem', padding: '6px 10px' }}
+                  />
+                ) : <span />}
                 <button
                   type="button"
+                  className="btn-secondary"
                   onClick={() => remove(id)}
                   title="Remove"
                   aria-label={`Remove ${name || 'asset'}`}
-                  style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'inherit', display: 'flex' }}
+                  style={{ padding: '5px 7px', display: 'flex', alignItems: 'center', color: '#ef4444' }}
                 >
-                  <X size={12} />
+                  <X size={13} />
                 </button>
-              </span>
+              </div>
             );
           })}
         </div>
