@@ -236,6 +236,14 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
       const since = full ? 0 : s.cursor;
       const skip = skipPoolKey ? `&skipPool=${encodeURIComponent(skipPoolKey)}` : '';
       const res = await fetch(`${API_BASE_URL}/sync?collections=${encodeURIComponent(namesKey)}&since=${since}${skip}`, { headers: headers() });
+      if (res.status === 401) {
+        // The server ended this session (expired, signed out elsewhere, or IP Guard): sign this browser out
+        let detail = '';
+        try { detail = (await res.json()).detail || ''; } catch { /* not JSON */ }
+        window.dispatchEvent(new CustomEvent('crm-session-ended', { detail }));
+        health.current.pullFailures += 1;
+        return;
+      }
       if (!res.ok) { health.current.pullFailures += 1; return; }
       const body = await res.json();
       health.current.pullFailures = 0;

@@ -52,3 +52,30 @@ def test_only_admins_read_the_log_and_dates_filter_it(crm):
     assert log(crm, sa, **{"from": "2026-12-31", "to": "2026-01-01"}).status_code == 400
     assert log(crm, sa, **{"from": "yesterday"}).status_code == 400
     assert all_entries["total"] >= 1
+
+
+def test_reports_pdf_has_each_users_details_and_change_history(crm):
+    from io import BytesIO
+    sa = crm.token(SA)
+    created = crm.client.post("/api/users", headers=bearer(sa), json={
+        "name": "Pdf Person", "email": "pdf.person@company.com", "password": STRONG, "role": "Executive",
+        "mobile": "9876500031", "reportingTo": "Priya Nair", "ifscCode": "HDFC0000123"})
+    assert created.status_code == 200, created.text
+    uid = created.json()["id"]
+    assert crm.client.put(f"/api/users/{uid}", headers=bearer(sa), json={"mobile": "9876500032"}).status_code == 200
+
+    res = crm.client.get("/api/user-directory-log/pdf", params={"userId": uid}, headers=bearer(sa))
+    assert res.status_code == 200, res.text
+    assert res.content.startswith(b"%PDF") and "attachment" in res.headers["content-disposition"]
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return
+    text = "".join(p.extract_text() for p in PdfReader(BytesIO(res.content)).pages)
+    for needle in ("Pdf Person", "HDFC0000123", "Change history", "User edited", "9876500031", "9876500032", "User added"):
+        assert needle in text, needle
+
+    everyone = crm.client.get("/api/user-directory-log/pdf", headers=bearer(sa))
+    assert everyone.status_code == 200 and everyone.content.startswith(b"%PDF")
+    assert crm.client.get("/api/user-directory-log/pdf", headers=bearer(crm.token(EXEC))).status_code == 403
+    assert crm.client.get("/api/user-directory-log/pdf", params={"userId": "nobody"}, headers=bearer(sa)).status_code == 404

@@ -209,6 +209,32 @@
 }
 .ws-clear-btn:hover { color: var(--text-primary); border-color: var(--accent); }
 .ws-shortcuts-hint { font-size: 0.76rem; color: var(--text-muted); font-style: italic; }
+/* Assigned date range: two dates in one field, with quick presets */
+.ws-date-field { flex: 0 1 380px; }
+.ws-date-range {
+  display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; border-radius: var(--radius-md);
+  background: var(--bg-input); border: 1px solid var(--border-color); transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.ws-date-range:hover, .ws-date-range:focus-within { border-color: var(--accent); }
+.ws-date-range:focus-within { box-shadow: 0 0 0 3px var(--accent-soft, rgba(99, 102, 241, 0.18)); }
+.ws-date-range.is-filtered { border-color: var(--accent); background: var(--accent-soft, var(--bg-input)); box-shadow: inset 3px 0 0 var(--accent); }
+.ws-date-range input[type="date"] {
+  flex: 1; min-width: 0; padding: 6px 2px !important; border: 0 !important; background: transparent !important; box-shadow: none !important;
+  font-size: 0.84rem; font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; color-scheme: light dark;
+}
+.ws-date-range input[type="date"]:focus { outline: none; }
+.ws-date-sep { font-size: 0.74rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.ws-date-clear {
+  display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex-shrink: 0;
+  border: 0; border-radius: var(--radius-sm, 6px); background: transparent; color: var(--text-secondary); cursor: pointer;
+}
+.ws-date-clear:hover { color: var(--text-primary); background: var(--bg-hover, rgba(127, 127, 127, 0.12)); }
+.ws-date-presets { display: flex; gap: 6px; flex-wrap: wrap; }
+.ws-date-presets button {
+  padding: 3px 10px; font-size: 0.72rem; font-weight: 600; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--border-color); background: transparent; color: var(--text-secondary);
+}
+.ws-date-presets button:hover { color: var(--accent); border-color: var(--accent); }
 .ws-shortcuts-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .ws-shortcuts-actions button { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; padding: 8px 14px; }
 @media (max-width: 640px) {

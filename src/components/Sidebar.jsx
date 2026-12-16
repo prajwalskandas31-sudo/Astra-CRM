@@ -5,7 +5,7 @@ import {
   LayoutDashboard, Users, Shield, TrendingUp, CheckCircle, Sliders, Layers, Command, Upload, PieChart, Key, History,
   FileSignature, BadgeIndianRupee, Send, Building2, FileText, GitBranch, Mail, Activity, ShieldCheck, Contact, Wallet,
   Tags, Receipt, BookOpen, ClipboardList, ScrollText, Cloud, ShieldAlert, NotebookPen, Settings, BarChart3, Scale,
-  ChevronDown, ChevronRight, Shuffle, PackagePlus, MailCheck, PhoneCall, CalendarCheck, FileSpreadsheet, Briefcase, ServerCog, Fingerprint
+  ChevronDown, ChevronRight, Shuffle, PackagePlus, MailCheck, PhoneCall, CalendarCheck, FileSpreadsheet, Briefcase, ServerCog, Fingerprint, Eye
 } from 'lucide-react';
 
 /** The sub-blocks of Team Performance Tracking, each opened on its own from the sidebar. */
@@ -77,6 +77,7 @@ export const buildNavTree = ({ pendingSalesCount = 0, pendingRequestsCount = 0, 
       { id: 'audit-reports', label: 'Audit Report Blocks', icon: ClipboardList },
       { id: 'ra-periodic-report', label: 'RA Periodic Report Block', icon: ScrollText },
       { id: 'ra-compliance', label: 'RA Monthly Compliance Tracker', icon: ShieldAlert },
+      { id: 'surveillance-reports', label: 'Surveillance Reports', icon: Eye },
       { id: 'annexure-a-saas', label: 'Annexure A for SaaS Reporting', icon: Cloud },
       { id: 'send-welcome-kit', label: 'Send Welcome Kit', icon: MailCheck }
     ]

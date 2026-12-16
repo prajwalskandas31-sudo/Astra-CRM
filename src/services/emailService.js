@@ -58,8 +58,9 @@ export const describeSend = (r) => {
   const files = r.attachments.length;
   const kyc = r.kycFiles?.length ? ` and ${r.kycFiles.length} e-KYC document${r.kycFiles.length === 1 ? '' : 's'}` : '';
   const agreement = r.agreementAttached ? ` including the signed agreement${kyc}` : '';
+  const invoice = r.invoiceAttached ? ` Invoice ${r.invoiceNumber || ''} attached.` : (r.invoiceNote ? ` No invoice attached: ${r.invoiceNote}` : '');
   const copy = r.savedToSent === false ? ` (Note: no copy was saved in the mailbox's Sent folder: ${r.sentCopyError})` : '';
-  return `Welcome Kit sent to ${r.to} from ${r.from} with ${files} attachment${files === 1 ? '' : 's'}${agreement}.${copy}`;
+  return `Welcome Kit sent to ${r.to} from ${r.from} with ${files} attachment${files === 1 ? '' : 's'}${agreement}.${invoice}${copy}`;
 };
 
 // ─── Service Expiry Email (backend/service_expiry.py) ───

@@ -15,6 +15,7 @@ import { LoginDisclaimerSettings } from './LoginDisclaimerSettings';
 import { isBackendAuthoritative, verifyPasswordWithServer } from '../services/backendConfig';
 import { confirmAsync } from './ConfirmDialog';
 import { DangerZone } from './DangerZone';
+import { IPGuardPanel } from './IPGuardPanel';
 
 export const SystemSettings = () => {
   const { 
@@ -1553,6 +1554,7 @@ export const SystemSettings = () => {
               </button>
             </div>
 
+            {isBackendAuthoritative() ? <IPGuardPanel users={users} showToast={showToast} /> : (<>
             <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '6px' }}>
               View, reset, or manually whitelist IP addresses per user. Each user's first login auto-registers their IP.
               Super Admins are always exempt from IP restrictions.
@@ -1691,6 +1693,7 @@ export const SystemSettings = () => {
                 );
               })}
             </div>
+            </>)}
           </div>
         )
       )}

@@ -162,11 +162,31 @@ def _attachment(name: str) -> dict:
 
 @router.post("/{sale_id}/generate")
 def generate(sale_id: str, req: Generate, current_user: dict = Depends(require_access)):
+    return _view(issue(sale_id, req.kind, current_user))
+
+
+def ensure_issued(sale_id: str, current_user: dict) -> tuple:
+    """For the Welcome Kit: (invoice doc, None) once this sale has an invoice, generating the recommended one
+    (Invoice 1 or 2) when none was made in the Invoice Block yet; (None, reason) when it cannot be made."""
+    saved = store.get(INVOICES, sale_id) if SALE_ID_RE.fullmatch(sale_id or "") else None
+    if saved and store.get(INVOICE_FILES, sale_id):
+        return saved, None
+    try:
+        return issue(sale_id, None, current_user, automatic=True), None
+    except HTTPException as err:
+        return None, str(err.detail)
+
+
+def issue(sale_id: str, kind: Optional[int], current_user: dict, automatic: bool = False) -> dict:
+    """Generate (or re-issue) a sale's invoice and keep its PDF. kind None = the recommended one."""
     sale_id, sale, record, signed_at = _find(sale_id)
     cfg = invoice.settings()
     company = invoice._company()
     d = _details(sale, record)
     row = _row(sale_id, sale, record, signed_at, company["state"], cfg)
+    if kind not in (1, 2):
+        kind = row["recommended"] if row["recommended"] in (1, 2) else 1
+    req = Generate(kind=kind)
     if req.kind == 2 and not row["serviceValue"]:
         raise HTTPException(status_code=400, detail=f"Invoice 2 needs the Value (₹) of '{d.get('serviceName') or 'the service'}' "
                                                     "in the Service Master.")
@@ -190,9 +210,11 @@ def generate(sale_id: str, req: Generate, current_user: dict = Depends(require_a
             doc.update(reissuedAt=now.isoformat(), reissuedBy=who)
         else:
             doc.update(generatedBy=who, generatedById=current_user["id"])
+            if automatic:
+                doc["generatedFor"] = "Welcome Kit"
         store.put(INVOICES, sale_id, doc)
         store.put(INVOICE_FILES, sale_id, {"id": sale_id, "data": base64.b64encode(pdf).decode("ascii")})
-    return _view(doc)
+    return doc
 
 
 @router.get("/{sale_id}/pdf")
