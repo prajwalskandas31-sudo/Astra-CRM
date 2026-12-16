@@ -2555,6 +2555,7 @@ export const CRMProvider = ({ children }) => {
       disposition: 'New Lead', // Default status per Block 2 specification
       dispositionScheduledAt: '',
       value: leadData.value || '₹5,00,000',
+      uploadedByUserId: leadData.uploadedByUserId || currentUser?.id || '',
       history: [{ date: todayStr, text: 'Uploaded & assigned with default disposition [New Lead].' }]
     };
     setLeads(prev => [newLeadObj, ...prev]);
@@ -2577,7 +2578,7 @@ export const CRMProvider = ({ children }) => {
     return { added };
   };
 
-  const assignLeadsByLanguage = (language, quantity, targetUserId) => {
+  const assignLeadsByLanguage = (language, quantity, targetUserId, sourceFile = '') => {
     const targetUser = (users || []).find(u => u.id === targetUserId) || DEFAULT_USERS.find(u => u.id === targetUserId);
     if (!targetUser) {
       return { success: false, error: 'Allocation prevented: Target user not found in Block 1 Hierarchy.', assigned: 0 };
@@ -2597,7 +2598,8 @@ export const CRMProvider = ({ children }) => {
 
     // Query unassigned leads matching requested language strictly
     const matchingLeads = leads.filter(l => 
-      ((l.language || '').trim().toLowerCase() === langKey || langKey === 'all') && 
+      ((l.language || '').trim().toLowerCase() === langKey || langKey === 'all') &&
+      (!sourceFile || (l.sourceFileName || l.sourceFile || l.batchName || '') === sourceFile) &&
       (l.isUnassigned || !l.assignedToId || l.assignedToName === 'Unassigned' || l.assignedToId === 'unassigned' || !l.assigned_user_id)
     );
 
@@ -3768,9 +3770,9 @@ export const CRMProvider = ({ children }) => {
    * owners are then pulled straight away. Local development without a server keeps the in-browser version.
    * @returns {Promise<{success, assigned, remainingUnassigned, error?}>}
    */
-  const allocateLeadsByLanguage = async (language, quantity, targetUserId, { requestId } = {}) => {
+  const allocateLeadsByLanguage = async (language, quantity, targetUserId, { requestId, sourceFile } = {}) => {
     if (!serverSyncActive) {
-      const result = assignLeadsByLanguage(language, quantity, targetUserId);
+      const result = assignLeadsByLanguage(language, quantity, targetUserId, sourceFile || '');
       if (result?.success && requestId) setLeadRequests(prev => prev.filter(r => r.id !== requestId));
       return result;
     }
@@ -3779,7 +3781,7 @@ export const CRMProvider = ({ children }) => {
       res = await fetch(`${API_BASE_URL}/leads/assign-by-language`, {
         method: 'POST',
         headers: authHeaders(),
-        body: JSON.stringify({ language, quantity: Number(quantity), targetUserId, requestId: requestId || null }),
+        body: JSON.stringify({ language, quantity: Number(quantity), targetUserId, requestId: requestId || null, sourceFile: sourceFile || null }),
       });
     } catch {
       return { success: false, assigned: 0, error: 'Could not reach the server, so nothing was assigned. Check the internet connection and try again.' };
@@ -3888,6 +3890,25 @@ export const CRMProvider = ({ children }) => {
     const res = await fetch(`${API_BASE_URL}/leads/pool/files`, { headers: authHeaders() });
     if (!res.ok) throw new Error(await readErrorDetail(res, `Could not load the uploaded files (error ${res.status}).`));
     return (await res.json()).files || [];
+  };
+
+  /** Unassigned leads of one uploaded file per language: {total, byLanguage: {language (lower case): count}}. */
+  const fetchPoolFileLanguages = async (file) => {
+    if (!serverSyncActive) {
+      const byLanguage = {};
+      let total = 0;
+      leads.forEach(l => {
+        if (!isUnassignedLead(l) || (l.sourceFileName || l.sourceFile || l.batchName || '') !== file) return;
+        const k = (l.language || '').trim().toLowerCase();
+        byLanguage[k] = (byLanguage[k] || 0) + 1;
+        total += 1;
+      });
+      return { total, byLanguage };
+    }
+    const res = await fetch(`${API_BASE_URL}/leads/pool/file-languages?file=${encodeURIComponent(file)}`, { headers: authHeaders() });
+    if (!res.ok) throw new Error(await readErrorDetail(res, `Could not load the file's unassigned leads (error ${res.status}).`));
+    const body = await res.json();
+    return { total: body.total || 0, byLanguage: body.byLanguage || {} };
   };
 
   /** Unassigned leads of one uploaded file from the server: {items, total} or, with idsOnly, {ids, total}. */
@@ -4117,6 +4138,7 @@ export const CRMProvider = ({ children }) => {
       fetchMasterRecords,
       fetchPoolFiles,
       fetchPoolFileLeads,
+      fetchPoolFileLanguages,
       phoneAlreadyKnown,
       uploadBulkLeads,
       leadPool,

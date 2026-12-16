@@ -260,6 +260,7 @@ class UserCreate(BaseModel):
     nism: Optional[dict] = None
     payDetails: Optional[dict] = None
     companyAssets: Optional[List[str]] = []
+    companyAssetDeviceIds: Optional[dict] = None   # asset id -> the device's ID / serial number (optional)
     documents: Optional[List[dict]] = []
 
 class UserUpdate(BaseModel):
@@ -288,6 +289,7 @@ class UserUpdate(BaseModel):
     nism: Optional[dict] = None
     payDetails: Optional[dict] = None
     companyAssets: Optional[List[str]] = None
+    companyAssetDeviceIds: Optional[dict] = None
     documents: Optional[List[dict]] = None
 
 class PasswordChange(BaseModel):
@@ -304,6 +306,8 @@ class DispositionCreate(BaseModel):
     name: str
     description: Optional[str] = ""
     color: Optional[str] = "purple"
+    # "Enable Date & Time Picker": choosing this outcome asks the agent for a follow-up date and time
+    requiresDateTimePicker: Optional[bool] = False
 
 class LeadDispositionUpdate(BaseModel):
     dispositionName: str
@@ -325,6 +329,7 @@ class LanguageLeadAssignRequest(BaseModel):
     quantity: int
     targetUserId: str = Field(..., max_length=100)
     requestId: Optional[str] = Field(None, max_length=100)   # a lead request this allocation fulfils (removed with it)
+    sourceFile: Optional[str] = Field(None, max_length=300)  # only leads of this uploaded file (Lead Summary's Source File)
 
 class SaleRegister(BaseModel):
     clientName: str
@@ -598,6 +603,7 @@ def create_user(req: UserCreate, current_user: dict = Depends(require_roles(["Su
         "nism": user_nism.clean_details(req.nism),
         "payDetails": _clean_pay_details(req.payType, req.payDetails),
         "companyAssets": _clean_asset_ids(req.companyAssets),
+        "companyAssetDeviceIds": _clean_asset_device_ids(req.companyAssetDeviceIds, _clean_asset_ids(req.companyAssets)),
         "documents": req.documents or []
     }
     set_user_password(new_user, req.password)
@@ -700,6 +706,20 @@ def _clean_asset_ids(asset_ids: Optional[List[str]]) -> List[str]:
     """Ids of the company assets handed to a user, without blanks or repeats."""
     return list(dict.fromkeys(str(a).strip() for a in (asset_ids or []) if str(a).strip()))[:10]
 
+ASSET_DEVICE_ID_MAX = 100
+
+def _clean_asset_device_ids(device_ids, asset_ids: List[str]) -> dict:
+    """{asset id: device ID / serial number} for the user's assets; blanks and other assets are dropped."""
+    if not isinstance(device_ids, dict):
+        return {}
+    allowed = set(asset_ids or [])
+    out = {}
+    for key, value in device_ids.items():
+        key, value = str(key).strip(), str(value if value is not None else "").strip()[:ASSET_DEVICE_ID_MAX]
+        if key in allowed and value:
+            out[key] = value
+    return out
+
 # Name is excluded: lead ownership can fall back to name matching, so only admins may rename.
 _SELF_EDITABLE_FIELDS = {"mobile", "bankAccountNumber", "ifscCode", "bankNameAndBranch", "familyReferenceNumber", "referredBy"}
 
@@ -714,7 +734,7 @@ def update_user(user_id: str, req: UserUpdate, current_user: dict = Depends(get_
     # Only fields whose value actually changes count (the edit form resends unchanged role/email).
     # A blank sent for a field the user never had (e.g. new personal details on older users) is no change either.
     changed = {k for k, v in req.model_dump().items()
-               if v is not None and v != user.get(k) and not (v == "" and user.get(k) is None)}
+               if v is not None and v != user.get(k) and not (v in ("", {}) and user.get(k) is None)}
     is_self = user["id"] == current_user["id"]
     if current_user["role"] == "Super Admin":
         if is_self and req.role is not None and req.role != "Super Admin":
@@ -723,7 +743,7 @@ def update_user(user_id: str, req: UserUpdate, current_user: dict = Depends(get_
         # Admins manage lower-ranked staff, but cannot touch identity/role fields.
         if role_rank(user["role"]) >= role_rank("Admin"):
             raise HTTPException(status_code=403, detail="Access Denied: Admins cannot edit Admin or Super Admin accounts.")
-        if changed - _SELF_EDITABLE_FIELDS - {"name", "reportingTo", "branchId", "payType", "payDetails", "education", "nism", "officeNumber", "officialEmail", "companyAssets", *PERSONAL_DETAIL_FIELDS}:
+        if changed - _SELF_EDITABLE_FIELDS - {"name", "reportingTo", "branchId", "payType", "payDetails", "education", "nism", "officeNumber", "officialEmail", "companyAssets", "companyAssetDeviceIds", *PERSONAL_DETAIL_FIELDS}:
             raise HTTPException(status_code=403, detail="Access Denied: Only Super Admin can change role, email or documents.")
     elif is_self:
         if changed - _SELF_EDITABLE_FIELDS:
@@ -762,6 +782,10 @@ def update_user(user_id: str, req: UserUpdate, current_user: dict = Depends(get_
         details = req.payDetails if req.payDetails is not None else user.get("payDetails")
         user["payDetails"] = _clean_pay_details(user.get("payType"), details)
     if req.companyAssets is not None: user["companyAssets"] = _clean_asset_ids(req.companyAssets)
+    if req.companyAssets is not None or req.companyAssetDeviceIds is not None:
+        # IDs are kept only for assets the user still has
+        ids = req.companyAssetDeviceIds if req.companyAssetDeviceIds is not None else user.get("companyAssetDeviceIds")
+        user["companyAssetDeviceIds"] = _clean_asset_device_ids(ids, user.get("companyAssets") or [])
     if req.documents is not None: user["documents"] = req.documents
 
     _save_user(user)
@@ -853,6 +877,7 @@ def create_disposition(req: DispositionCreate, current_user: dict = Depends(requ
         "name": req.name,
         "description": req.description,
         "color": req.color,
+        "requiresDateTimePicker": bool(req.requiresDateTimePicker),
         "isDefault": False
     }
     store.put("dispositions", new_disp["id"], new_disp)
@@ -865,8 +890,10 @@ def update_disposition(disp_id: str, req: DispositionCreate, current_user: dict 
         raise HTTPException(status_code=404, detail="Disposition not found")
 
     disp["name"] = req.name
-    disp["description"] = req.description
+    if "description" in req.model_fields_set:   # the Dispositions form does not send one: keep what is saved
+        disp["description"] = req.description
     disp["color"] = req.color
+    disp["requiresDateTimePicker"] = bool(req.requiresDateTimePicker)
     store.put("dispositions", disp_id, disp)
     return disp
 
@@ -1038,18 +1065,27 @@ def assign_leads_by_language_endpoint(req: LanguageLeadAssignRequest, current_us
     with store.named_lock(_ALLOCATE_LOCK_KEY):
         # The pool comes from the "unassigned by language" index (oldest lead ids first), not a read of every lead
         pool_key = "*" if lang_key == "all" else lang_key
-        available = store.count_by_key("leads", "pool", pool_key)
+        source_file = (req.sourceFile or "").strip()
+        if source_file:
+            # Only the chosen uploaded file's leads: its ("pool-upload", "day|file") keys, every upload day
+            file_values = [v for v in store.key_counts("leads", "pool-upload") if v.partition("|")[2] == source_file]
+            ids_all, available = (store.page_by_keys("leads", "pool-upload", file_values, also=("pool", pool_key),
+                                                     limit=qty, ids_only=True) if file_values else ([], 0))
+            of_file = f" from '{source_file}'"
+        else:
+            available = store.count_by_key("leads", "pool", pool_key)
+            of_file = ""
         if not available:
-            raise HTTPException(status_code=400, detail=f"There are no unassigned {language} leads left to assign.")
+            raise HTTPException(status_code=400, detail=f"There are no unassigned {language} leads{of_file} left to assign.")
         if qty > available:
-            raise HTTPException(status_code=400, detail=f"Only {available:,} unassigned {language} lead(s) are left; {qty:,} were asked for.")
-        ids = store.ids_by_key("leads", "pool", pool_key, limit=qty)
+            raise HTTPException(status_code=400, detail=f"Only {available:,} unassigned {language} lead(s){of_file} are left; {qty:,} were asked for.")
+        ids = ids_all if source_file else store.ids_by_key("leads", "pool", pool_key, limit=qty)
         found = store.get_many("leads", ids)
         chosen = [found[i] for i in ids if i in found and _is_unassigned_lead(found[i])]
         if len(chosen) != qty:   # the index and the records disagree: never assign a different number than asked
             raise HTTPException(status_code=409, detail="The lead list changed while assigning. Nothing was assigned; please try again.")
         note = (f"Allocated to {target_user['name']} ({target_user['role']}) via Language-Based Lead Assignment Engine "
-                f"[{language}]. Batch size: exactly {qty} leads.")
+                f"[{language}{', file ' + source_file if source_file else ''}]. Batch size: exactly {qty} leads.")
         for lead in chosen:
             lead["assignedToId"] = target_user["id"]
             lead["assigned_user_id"] = target_user["id"]

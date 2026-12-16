@@ -29,12 +29,10 @@ export const validatePaymentModes = (rows, grossSales) => {
   const list = rows || [];
   if (!list.length) errors.total = 'Add at least 1 mode of payment';
   if (list.length > MAX_PAYMENT_MODES) errors.total = `Up to ${MAX_PAYMENT_MODES} modes of payment`;
-  const seen = new Set();
+  // The same mode may be used in several rows (e.g. two separate UPI payments)
   list.forEach((r, i) => {
     const name = (r.mode || '').trim();
     if (!name) errors[`mode_${i}`] = 'Enter the payment mode';
-    else if (seen.has(name.toLowerCase())) errors[`mode_${i}`] = `"${name}" is listed twice`;
-    seen.add(name.toLowerCase());
     if (!(parseFloat(r.amount) > 0)) errors[`amount_${i}`] = 'Enter an amount above 0';
   });
   // Gross Sales is filled from these rows; a stale value (e.g. an older saved sale) must be refreshed

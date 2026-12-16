@@ -557,14 +557,11 @@ def _normalise(field: str, value, current: dict):
             _bad(field, "add at least one mode of payment.")
         if len(value) > 10:
             _bad(field, "up to 10 modes of payment.")
-        rows, seen = [], set()
-        for row in value:
+        rows = []
+        for row in value:   # the same mode may appear in several rows (e.g. two UPI payments)
             if not isinstance(row, dict):
                 _bad(field, "each row needs a mode and an amount.")
             mode = _text(field, row.get("mode"), required=True)
-            if mode.lower() in seen:
-                _bad(field, f'"{mode}" is listed twice.')
-            seen.add(mode.lower())
             amount = _amount(field, row.get("amount"))
             if float(amount) <= 0:
                 _bad(field, "each amount must be above 0.")

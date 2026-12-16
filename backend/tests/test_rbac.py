@@ -162,6 +162,34 @@ def test_company_assets_are_saved_on_create_and_set_by_admins_only(crm, tokens):
     assert crm.store.get("users", EXEC_ID)["companyAssets"] == ["ast-3"]
 
 
+def test_company_asset_device_ids_follow_the_users_assets(crm, tokens):
+    body = {"name": "Device Person", "mobile": "9444444455", "password": STRONG, "email": "dp@x.com", "reportingTo": "x",
+            "companyAssets": ["ast-1", "ast-2"], "companyAssetDeviceIds": {"ast-1": " SN-4471 ", "ast-2": "", "ast-9": "X"}}
+    created = crm.client.post("/api/users", json=body, headers=bearer(tokens["sa"]))
+    assert created.status_code == 200 and created.json()["companyAssetDeviceIds"] == {"ast-1": "SN-4471"}
+    uid = created.json()["id"]
+
+    assert put_user(crm, tokens["admin"], uid, {"companyAssetDeviceIds": {"ast-1": "SN-1", "ast-2": "IMEI-2"}}) == 200
+    assert crm.store.get("users", uid)["companyAssetDeviceIds"] == {"ast-1": "SN-1", "ast-2": "IMEI-2"}
+    # Taking an asset back drops its ID too
+    assert put_user(crm, tokens["admin"], uid, {"companyAssets": ["ast-2"]}) == 200
+    assert crm.store.get("users", uid)["companyAssetDeviceIds"] == {"ast-2": "IMEI-2"}
+    # Staff cannot change their own; an empty map on a user who never had IDs is no change
+    assert put_user(crm, tokens["exec"], EXEC_ID, {"companyAssetDeviceIds": {"ast-3": "MINE"}}) == 403
+    assert put_user(crm, tokens["exec"], EXEC_ID, {"mobile": "9000000077", "companyAssetDeviceIds": {}}) == 200
+
+
+def test_disposition_keeps_its_date_time_picker_setting(crm, tokens):
+    created = crm.client.post("/api/dispositions", json={"name": "QA Call Back", "requiresDateTimePicker": True},
+                              headers=bearer(tokens["sa"]))
+    assert created.status_code == 200 and created.json()["requiresDateTimePicker"] is True
+    did = created.json()["id"]
+    assert crm.store.get("dispositions", did)["requiresDateTimePicker"] is True
+    updated = crm.client.put(f"/api/dispositions/{did}", json={"name": "QA Call Back", "requiresDateTimePicker": False},
+                             headers=bearer(tokens["sa"]))
+    assert updated.status_code == 200 and crm.store.get("dispositions", did)["requiresDateTimePicker"] is False
+
+
 # ---- Pay Type
 
 def test_pay_type_saved_and_validated(crm, tokens):

@@ -1,5 +1,6 @@
 import React, { Suspense, useMemo, useState } from 'react';
 import { useShowMore, ShowMoreRow } from '../lib/useShowMore';
+import { ScheduleDateTimePicker } from './ScheduleDateTimePicker';
 import { useCRM, isPaidOrConvertedDisposition } from '../context/CRMContext';
 import { useToast } from './ToastNotification';
 import {
@@ -70,6 +71,8 @@ export const MyWorkspace = ({ initialStage = null }) => {
   const [timeHour, setTimeHour] = useState('10');
   const [timeMinute, setTimeMinute] = useState('00');
   const [timeAmPm, setTimeAmPm] = useState('AM');
+  // The Date & Time pop-up of the Post-Call Outcome page
+  const [showSchedulePicker, setShowSchedulePicker] = useState(false);
 
   // Client Information & Locked Selection States (Block 2 Core Requirement)
   const [isSelectionLocked, setIsSelectionLocked] = useState(false);
@@ -91,6 +94,8 @@ export const MyWorkspace = ({ initialStage = null }) => {
   // 'ALL' = whole company; any other value = one user's id.
   const [adminViewUserFilter, setAdminViewUserFilter] = useState('SELF');
   const [phoneQuery, setPhoneQuery] = useState('');
+  // Language filter on the Assigned Leads table ('All' = every language)
+  const [languageFilter, setLanguageFilter] = useState('All');
 
   // Recomputed only when the leads or the filter change, not on every keystroke in the call form
   const scopedLeads = useMemo(() => {
@@ -154,8 +159,22 @@ export const MyWorkspace = ({ initialStage = null }) => {
 
   // Contact-number search: digits only, so "+91 84949-53754" and "8494953754" both match
   const phoneQueryDigits = phoneQuery.replace(/\D/g, '');
+  const leadLanguage = (l) => (l.language || 'English').trim();
+  // The languages of the leads in view, with how many of each, for the Language filter
+  const languageCounts = useMemo(() => {
+    const counts = new Map();
+    scopedLeads.forEach(l => {
+      const lang = leadLanguage(l);
+      const key = lang.toLowerCase();
+      const entry = counts.get(key) || { label: lang, count: 0 };
+      entry.count += 1;
+      counts.set(key, entry);
+    });
+    return [...counts.entries()].map(([key, v]) => ({ key, ...v })).sort((a, b) => a.label.localeCompare(b.label));
+  }, [scopedLeads]);
   const filteredLeads = scopedLeads.filter(l => {
     if (selectedDispFilter !== 'All' && l.disposition !== selectedDispFilter) return false;
+    if (languageFilter !== 'All' && leadLanguage(l).toLowerCase() !== languageFilter) return false;
     if (phoneQueryDigits && !String(l.phone || '').replace(/\D/g, '').includes(phoneQueryDigits)) return false;
     return true;
   });
@@ -227,6 +246,11 @@ export const MyWorkspace = ({ initialStage = null }) => {
 
     setSelectedOutcomeDisp(dispName);
 
+    // A disposition with "Enable Date & Time Picker" on opens the Date & Time pop-up straight away
+    if (dispositions.find(d => d.name === dispName)?.requiresDateTimePicker) {
+      setShowSchedulePicker(true);
+    }
+
     // When an agent selects a "Paid" or "Converted" disposition:
     if (isPaidOrConvertedDisposition(dispName)) {
       setIsSelectionLocked(true);
@@ -255,6 +279,7 @@ export const MyWorkspace = ({ initialStage = null }) => {
 
   // Close post-call modal and clean up state
   const handleClosePostCallModal = () => {
+    setShowSchedulePicker(false);
     setActiveCallLead(null);
     setIsSelectionLocked(false);
     setClientInfoCompleted(false);
@@ -433,6 +458,7 @@ export const MyWorkspace = ({ initialStage = null }) => {
                 : `Your leads • ${scopedLeads.length} assigned ${scopedLeads.length === 1 ? 'lead' : 'leads'}`}
               {selectedDispFilter !== 'All' && ` • showing ${filteredLeads.length} ${selectedDispFilter}`}
               {phoneQueryDigits && ` • ${filteredLeads.length} matching ${phoneQuery.trim()}`}
+              {languageFilter !== 'All' && ` • ${filteredLeads.length} in ${languageCounts.find(c => c.key === languageFilter)?.label || languageFilter}`}
             </p>
           </div>
 
@@ -449,6 +475,25 @@ export const MyWorkspace = ({ initialStage = null }) => {
                 style={{ paddingLeft: '32px', height: '34px', fontSize: '0.82rem' }}
                 aria-label="Search assigned leads by contact number"
               />
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>Language:</span>
+              <select
+                value={languageFilter}
+                onChange={(e) => setLanguageFilter(e.target.value)}
+                aria-label="Filter assigned leads by language"
+                className={languageFilter !== 'All' ? 'is-filtered' : ''}
+                style={{ fontSize: '0.8rem', padding: '5px 10px', borderRadius: 'var(--radius-md)', background: 'var(--bg-input)', border: `1px solid ${languageFilter !== 'All' ? 'var(--accent)' : 'var(--border-color)'}`, color: 'var(--text-primary)' }}
+              >
+                <option value="All">All languages ({scopedLeads.length})</option>
+                {languageCounts.map(c => (
+                  <option key={c.key} value={c.key}>{c.label} ({c.count})</option>
+                ))}
+                {languageFilter !== 'All' && !languageCounts.some(c => c.key === languageFilter) && (
+                  <option value={languageFilter}>{languageFilter} (0)</option>
+                )}
+              </select>
             </div>
 
             {isSuperAdmin && (
@@ -481,6 +526,7 @@ export const MyWorkspace = ({ initialStage = null }) => {
           <table className="crm-table">
             <thead>
               <tr>
+                <th style={{ width: '64px' }}>S. NO.</th>
                 <th>CONTACT NAME</th>
                 <th>CONTACT NUMBER</th>
                 <th>LANGUAGE</th>
@@ -491,15 +537,20 @@ export const MyWorkspace = ({ initialStage = null }) => {
             <tbody>
               {filteredLeads.length === 0 ? (
                 <tr>
-                  <td colSpan={5} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
-                    {phoneQueryDigits
+                  <td colSpan={6} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
+                    {languageFilter !== 'All' && !phoneQueryDigits && selectedDispFilter === 'All'
+                      ? 'No assigned leads in this language.'
+                      : phoneQueryDigits
                       ? `No assigned lead with a contact number matching "${phoneQuery.trim()}".`
                       : selectedDispFilter === 'All' ? 'No leads assigned yet.' : `No leads with the disposition "${selectedDispFilter}".`}
                   </td>
                 </tr>
               ) : (
-                leadRows.visible.map(l => (
+                leadRows.visible.map((l, idx) => (
                   <tr key={l.id}>
+                    {/* S. No.: the lead's position in the list as filtered */}
+                    <td style={{ color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>{idx + 1}</td>
+
                     {/* 1. CONTACT NAME */}
                     <td style={{ fontWeight: 600 }}>{l.contactPerson}</td>
 
@@ -790,101 +841,34 @@ export const MyWorkspace = ({ initialStage = null }) => {
                   </div>
                 </div>
 
-                {/* Conditional Mandatory Date & Time Picker: Rendered directly below selection when Date & Time Compulsory flag is enabled */}
+                {/* Date & Time for dispositions that need one: chosen in the pop-up, summarised here */}
                 {requiresDateTime && (
                   <div className="form-group" style={{
                     marginBottom: '16px',
-                    padding: '14px 16px',
+                    padding: '12px 14px',
                     backgroundColor: 'rgba(245, 158, 11, 0.08)',
                     border: '1px solid rgba(245, 158, 11, 0.3)',
-                    borderRadius: 'var(--radius-md)'
+                    borderRadius: 'var(--radius-md)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                    flexWrap: 'wrap'
                   }}>
-                    <label style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px', color: '#f59e0b', fontSize: '0.84rem', marginBottom: '4px' }}>
-                      <Calendar size={15} /> Date & Time Compulsory *
-                    </label>
-                    <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '12px' }}>
-                      Super Admin has mandated both Date and Time for disposition '{selectedOutcomeDisp}'.
-                    </p>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                      {/* 1. Date Picker Input */}
-                      <div>
-                        <label style={{ fontSize: '0.76rem', fontWeight: 600, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '5px', marginBottom: '6px' }}>
-                          <Calendar size={13} color="var(--accent-primary)" /> Date Picker Input *
-                        </label>
-                        <input
-                          type="date"
-                          value={postCallDate}
-                          onChange={(e) => setPostCallDate(e.target.value)}
-                          required
-                          style={{ width: '100%', fontSize: '0.82rem' }}
-                        />
-                      </div>
-
-                      {/* 2. Time Picker Input (Dropdown box of hrs, minutes, am, pm) */}
-                      <div>
-                        <label style={{ fontSize: '0.76rem', fontWeight: 600, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '5px', marginBottom: '6px' }}>
-                          <Clock size={13} color="var(--accent-primary)" /> Time Picker Input *
-                        </label>
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px' }}>
-                          {/* Hours Dropdown */}
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                            <span style={{ fontSize: '0.66rem', color: 'var(--text-muted)', fontWeight: 600 }}>HRS</span>
-                            <select
-                              value={timeHour}
-                              onChange={(e) => {
-                                const h = e.target.value;
-                                setTimeHour(h);
-                                setPostCallTime(`${h}:${timeMinute} ${timeAmPm}`);
-                              }}
-                              style={{ width: '100%', fontSize: '0.82rem', padding: '6px 8px', borderRadius: 'var(--radius-md)' }}
-                              title="Hours"
-                            >
-                              {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map(h => (
-                                <option key={h} value={h}>{h}</option>
-                              ))}
-                            </select>
-                          </div>
-
-                          {/* Minutes Dropdown */}
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                            <span style={{ fontSize: '0.66rem', color: 'var(--text-muted)', fontWeight: 600 }}>MIN</span>
-                            <select
-                              value={timeMinute}
-                              onChange={(e) => {
-                                const m = e.target.value;
-                                setTimeMinute(m);
-                                setPostCallTime(`${timeHour}:${m} ${timeAmPm}`);
-                              }}
-                              style={{ width: '100%', fontSize: '0.82rem', padding: '6px 8px', borderRadius: 'var(--radius-md)' }}
-                              title="Minutes"
-                            >
-                              {Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0')).map(m => (
-                                <option key={m} value={m}>{m}</option>
-                              ))}
-                            </select>
-                          </div>
-
-                          {/* AM / PM Dropdown */}
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                            <span style={{ fontSize: '0.66rem', color: 'var(--text-muted)', fontWeight: 600 }}>AM / PM</span>
-                            <select
-                              value={timeAmPm}
-                              onChange={(e) => {
-                                const ap = e.target.value;
-                                setTimeAmPm(ap);
-                                setPostCallTime(`${timeHour}:${timeMinute} ${ap}`);
-                              }}
-                              style={{ width: '100%', fontSize: '0.82rem', padding: '6px 8px', borderRadius: 'var(--radius-md)', fontWeight: 700 }}
-                              title="AM or PM"
-                            >
-                              <option value="AM">AM</option>
-                              <option value="PM">PM</option>
-                            </select>
-                          </div>
-                        </div>
+                    <div>
+                      <label style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px', color: '#f59e0b', fontSize: '0.84rem', margin: 0 }}>
+                        <Calendar size={15} /> Date &amp; Time *
+                      </label>
+                      <div style={{ fontSize: '0.84rem', marginTop: '4px', color: postCallDate ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+                        {postCallDate
+                          ? <><strong>{new Date(`${postCallDate}T00:00:00`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}</strong> at <strong>{Number(timeHour)}:{timeMinute} {timeAmPm}</strong></>
+                          : `Not set yet. '${selectedOutcomeDisp}' needs a date and time.`}
                       </div>
                     </div>
+                    <button type="button" className="btn-secondary" onClick={() => setShowSchedulePicker(true)}
+                      style={{ fontSize: '0.78rem', padding: '6px 12px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                      <Clock size={13} /> {postCallDate ? 'Change' : 'Pick Date & Time'}
+                    </button>
                   </div>
                 )}
 
@@ -916,6 +900,25 @@ export const MyWorkspace = ({ initialStage = null }) => {
           </div>
         </div>
       )}
+
+      <ScheduleDateTimePicker
+        open={Boolean(activeCallLead) && showSchedulePicker && requiresDateTime}
+        dispositionName={selectedOutcomeDisp}
+        leadName={activeCallLead?.contactPerson}
+        initialDate={postCallDate}
+        initialHour={timeHour}
+        initialMinute={timeMinute}
+        initialAmPm={timeAmPm}
+        onCancel={() => setShowSchedulePicker(false)}
+        onConfirm={({ date, hour, minute, ampm }) => {
+          setPostCallDate(date);
+          setTimeHour(hour);
+          setTimeMinute(minute);
+          setTimeAmPm(ampm);
+          setPostCallTime(`${hour}:${minute} ${ampm}`);
+          setShowSchedulePicker(false);
+        }}
+      />
 
       {/* ============================================================ */}
       {/* MANAGE SHORTCUTS MODAL (USER_SHORTCUT_SETTINGS ISOLATION)   */}

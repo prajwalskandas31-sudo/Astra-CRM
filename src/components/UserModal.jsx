@@ -82,6 +82,7 @@ export const UserModal = ({ isOpen, onClose, userToEdit = null }) => {
     simulatedRole,
     currentUser,
     branches = [],
+    companyAssets = [],
     addUser, 
     updateUser,
     changeUserPassword,
@@ -119,7 +120,8 @@ export const UserModal = ({ isOpen, onClose, userToEdit = null }) => {
     education: userToEdit ? (userToEdit.education || '') : '',
     nism: { ...EMPTY_NISM, ...(userToEdit?.nism || {}) },
     payDetails: userToEdit ? payDetailsToForm(userToEdit.payDetails) : {},
-    companyAssets: userToEdit && Array.isArray(userToEdit.companyAssets) ? userToEdit.companyAssets : []
+    companyAssets: userToEdit && Array.isArray(userToEdit.companyAssets) ? userToEdit.companyAssets : [],
+    companyAssetDeviceIds: userToEdit?.companyAssetDeviceIds && typeof userToEdit.companyAssetDeviceIds === 'object' ? { ...userToEdit.companyAssetDeviceIds } : {}
   });
 
   // NISM Exam Details: its own page inside this modal; files chosen for a new user wait until it is created
@@ -194,7 +196,8 @@ export const UserModal = ({ isOpen, onClose, userToEdit = null }) => {
           education: userToEdit.education || '',
           nism: { ...EMPTY_NISM, ...(userToEdit.nism || {}) },
           payDetails: payDetailsToForm(userToEdit.payDetails),
-          companyAssets: Array.isArray(userToEdit.companyAssets) ? userToEdit.companyAssets : []
+          companyAssets: Array.isArray(userToEdit.companyAssets) ? userToEdit.companyAssets : [],
+          companyAssetDeviceIds: userToEdit.companyAssetDeviceIds && typeof userToEdit.companyAssetDeviceIds === 'object' ? { ...userToEdit.companyAssetDeviceIds } : {}
         });
         setAttachedDocs(userToEdit.documents ? [...userToEdit.documents] : []);
         setCustomFieldValues(userToEdit.customFieldValues ? { ...userToEdit.customFieldValues } : {});
@@ -226,7 +229,8 @@ export const UserModal = ({ isOpen, onClose, userToEdit = null }) => {
           education: '',
           nism: { ...EMPTY_NISM },
           payDetails: {},
-          companyAssets: []
+          companyAssets: [],
+          companyAssetDeviceIds: {}
         });
         setAttachedDocs([]);
         setCustomFieldValues({});
@@ -427,8 +431,8 @@ export const UserModal = ({ isOpen, onClose, userToEdit = null }) => {
   const bulkRoles = useMemo(() => ['Executive', 'Team Leader', 'Manager', 'Admin', 'Super Admin', ...(customRoles || []).map(cr => cr.roleName)], [customRoles]);
   const bulkParse = useMemo(() => readRows(bulkText), [bulkText]);
   const parsedRecords = useMemo(
-    () => buildRecords(bulkParse.rows, { users, branches, roles: bulkRoles, defaults: { branchId: bulkBranchId, password: bulkPassword } }),
-    [bulkParse, users, branches, bulkRoles, bulkBranchId, bulkPassword]
+    () => buildRecords(bulkParse.rows, { users, branches, roles: bulkRoles, assets: companyAssets, defaults: { branchId: bulkBranchId, password: bulkPassword } }),
+    [bulkParse, users, branches, bulkRoles, bulkBranchId, bulkPassword, companyAssets]
   );
   const invalidRecords = useMemo(() => parsedRecords.filter(r => r.errors.length), [parsedRecords]);
   const hasDetectedHeader = bulkParse.hasHeader;
@@ -953,6 +957,8 @@ export const UserModal = ({ isOpen, onClose, userToEdit = null }) => {
                 <CompanyAssetsField
                   value={formData.companyAssets}
                   onChange={ids => setFormData(prev => ({ ...prev, companyAssets: ids }))}
+                  deviceIds={formData.companyAssetDeviceIds}
+                  onDeviceIdsChange={map => setFormData(prev => ({ ...prev, companyAssetDeviceIds: map }))}
                 />
 
                 {formData.role === 'Executive' && (
@@ -1855,6 +1861,7 @@ export const UserModal = ({ isOpen, onClose, userToEdit = null }) => {
                     <code style={{ display: 'block', marginTop: '4px', whiteSpace: 'normal' }}>{BULK_COLUMNS.map(c => c.header).join(', ')}</code>
                     Name, Contact Number and Reporting To (for Executives and Team Leaders) are required; a blank Email gets name@company.com like Add User.
                     Dates as DD-MM-YYYY. <code>Branch</code> must match Branch Profiles; leave it blank to use the Branch selected above.
+                    <code>Company Assets</code> lists items from the Asset List, each with an optional device ID after a colon, separated by semicolons, e.g. <code>Laptop: SN-4471; SIM Card: 9876543210</code>.
                     {bulkParse.unknownColumns.length > 0 && (
                       <div style={{ color: 'var(--status-warning)', marginTop: '4px' }}>Ignored columns: {bulkParse.unknownColumns.join(', ')}</div>
                     )}

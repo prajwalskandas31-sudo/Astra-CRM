@@ -427,6 +427,23 @@ def key_counts(collection: str, kind: str) -> dict:
     return {value: int(n) for value, n in rows}
 
 
+def key_counts_among(collection: str, kind: str, values: Iterable[str], by_kind: str) -> dict:
+    """{value of by_kind: count} over the live records holding (kind, one of values), in one query from the index.
+    E.g. the pool's leads per language within one uploaded file."""
+    if collection not in _key_fns:
+        raise ValueError(f"no lookup keys registered for {collection}")
+    values = list(dict.fromkeys(values))
+    if not values:
+        return {}
+    _ensure_keys(collection)
+    rows = _rows(f"""SELECT k2.value, COUNT(DISTINCT k.id) FROM record_keys k
+                     JOIN record_keys k2 ON k2.collection = k.collection AND k2.id = k.id AND k2.kind = ?
+                     WHERE k.kind = ? AND k.collection = ? AND k.value IN ({', '.join('?' for _ in values)})
+                     GROUP BY k2.value""",
+                 [by_kind, kind, collection, *values])
+    return {value: int(n) for value, n in rows}
+
+
 def page_by_keys(collection: str, kind: str, values: Iterable[str], *, text: str = "", also: Optional[tuple] = None,
                  offset: int = 0, limit: Optional[int] = 100, ids_only: bool = False) -> tuple:
     """(records or ids, total) of live records holding (kind, one of values), in id order, one page at a time.

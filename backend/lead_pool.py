@@ -102,6 +102,20 @@ def pool_files(current_user: dict = Depends(_pool_viewer)):
     return {"files": files}
 
 
+def pool_file_values(file: str) -> list:
+    """Every ("pool-upload", "day|file") key value of one uploaded file, whatever the upload day."""
+    return _pool_upload_values(file, "", "")
+
+
+@router.get("/api/leads/pool/file-languages")
+def pool_file_languages(file: str = Query(..., min_length=1, max_length=300), current_user: dict = Depends(_pool_viewer)):
+    """Unassigned leads of one uploaded file: the total and per language (lower-case language name -> count),
+    for Assign Leads by Language when a Source File is picked."""
+    counts = store.key_counts_among("leads", "pool-upload", pool_file_values(file), "pool")
+    total = counts.pop("*", 0)
+    return {"file": file, "total": total, "byLanguage": {lang: n for lang, n in sorted(counts.items())}}
+
+
 @router.get("/api/leads/pool/leads")
 def pool_file_leads(file: str = Query(..., min_length=1, max_length=300), start: str = Query("", max_length=10),
                     end: str = Query("", max_length=10), language: str = Query("ALL", max_length=60),
