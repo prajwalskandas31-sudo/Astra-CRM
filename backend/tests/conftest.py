@@ -66,7 +66,9 @@ def crm(tmp_path_factory):
     import backend.audit as audit
     import backend.lead_pool as lead_pool
     import backend.db_init as db_init
-    for module in (store, auth, signatures, leegality, broadcasts, reports, sync, email_kit, client_info_telegram, invoice, old_client_review, service_expiry, email_failures, broadcast_group, kra, client_master, invoice_block, salary, extended_service, user_nism, pdf_tables, running_account, audit_report, ra_periodic_report, annexure_a_saas, ra_compliance, audit, lead_pool, db_init):
+    import backend.ip_guard as ip_guard
+    import backend.surveillance_report as surveillance_report
+    for module in (store, auth, signatures, leegality, broadcasts, reports, sync, email_kit, client_info_telegram, invoice, old_client_review, service_expiry, email_failures, broadcast_group, kra, client_master, invoice_block, salary, extended_service, user_nism, pdf_tables, running_account, audit_report, ra_periodic_report, annexure_a_saas, ra_compliance, audit, lead_pool, ip_guard, surveillance_report, db_init):
         importlib.reload(module)
     data_dir = tmp_path_factory.mktemp("data")
     # Never import the real backend/data files into the test database
@@ -96,7 +98,7 @@ def crm(tmp_path_factory):
     return SimpleNamespace(client=client, creds=creds, main=main, signatures=signatures, broadcasts=broadcasts, reports=reports,
                            store=store, email_kit=email_kit, service_expiry=service_expiry, email_failures=email_failures, leegality=leegality,
                            client_info_telegram=client_info_telegram, old_client_review=old_client_review, invoice=invoice,
-                           broadcast_group=broadcast_group, kra=kra, client_master=client_master, invoice_block=invoice_block, extended_service=extended_service, audit=audit, login=login, token=token)
+                           broadcast_group=broadcast_group, kra=kra, client_master=client_master, invoice_block=invoice_block, extended_service=extended_service, audit=audit, ip_guard=ip_guard, login=login, token=token)
 
 
 def bearer(tok):

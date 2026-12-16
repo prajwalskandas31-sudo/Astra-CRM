@@ -541,7 +541,14 @@ def _deliver_welcome_kit(sale_id: str, sale: dict, client: dict, settings: dict,
             attachments += [(_safe_filename(name), ctype, content) for name, ctype, content in kyc]
             agreement["kycFiles"] = [_safe_filename(name) for name, _, _ in kyc]
 
-    # The client's invoice, once it has been generated in the Invoice Block (nothing is sent if none exists).
+    # The client's invoice: the one generated in the Invoice Block, or generated now (the recommended Invoice 1 / 2)
+    # so every New Client kit carries it. When it cannot be made (not e-signed yet, no sales figures) the kit still
+    # goes and the answer says why.
+    try:
+        from backend import invoice_block
+    except ImportError:
+        import invoice_block
+    _, invoice_note = invoice_block.ensure_issued(sale_id, current_user)
     invoice_number, invoice_pdf = _invoice_for(sale_id)
     invoice_attached = invoice_pdf is not None
     if invoice_attached:
@@ -575,6 +582,7 @@ def _deliver_welcome_kit(sale_id: str, sale: dict, client: dict, settings: dict,
         "agreementStatus": agreement["status"],
         "kycFiles": agreement.get("kycFiles", []),
         "invoiceAttached": invoice_attached,
+        "invoiceNote": None if invoice_attached else (invoice_note or "No invoice could be generated for this client."),
         "invoiceNumber": invoice_number,
         "sentAt": _now(),
         "sentBy": current_user.get("name"),

@@ -4,6 +4,8 @@ import { useToast } from './ToastNotification';
 import { UserModal } from './UserModal';
 import { LeadReassignmentModal } from './LeadReassignmentModal';
 import { UserDirectoryReports } from './UserDirectoryReports';
+import { backendFetch } from '../services/leegalityService';
+import { useCanDownload } from '../lib/downloadAccess';
 import { 
   Search, 
   Filter, 
@@ -20,7 +22,8 @@ import {
   Edit2,
   Sliders,
   FileText,
-  History
+  History,
+  Download
 } from 'lucide-react';
 
 export const UserDirectory = () => {
@@ -45,6 +48,29 @@ export const UserDirectory = () => {
   // User Directory Reports: the change log is read on the server by Super Admin and Admin only
   const canSeeReports = ['Super Admin', 'Admin'].includes(currentUser?.role);
   const [showReports, setShowReports] = useState(false);
+  const canDownload = useCanDownload();
+  const [pdfBusy, setPdfBusy] = useState(false);
+  // Reports: a PDF of every user's Add User details, each followed by the changes made to them (who, what, old -> new)
+  const downloadReportsPdf = async () => {
+    if (pdfBusy) return;
+    setPdfBusy(true);
+    try {
+      const blob = await (await backendFetch('/user-directory-log/pdf')).blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `User Directory Report ${new Date().toISOString().slice(0, 10)}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      showToast('User Directory Report downloaded.', 'success');
+    } catch (err) {
+      showToast(err.message || 'Could not download the report.', 'error');
+    } finally {
+      setPdfBusy(false);
+    }
+  };
 
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('Active');
@@ -231,10 +257,19 @@ export const UserDirectory = () => {
             </button>
 
             {canSeeReports && (
-              <button className={showReports ? 'btn-primary' : 'btn-secondary'} onClick={() => setShowReports(v => !v)} aria-pressed={showReports}
-                title="Every change made in the User Directory, with Old Value and New Value" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <History size={15} /> Reports
-              </button>
+              <>
+                {canDownload && (
+                  <button className="btn-secondary" onClick={downloadReportsPdf} disabled={pdfBusy}
+                    title="Download a PDF of every user's details with the changes made to them"
+                    style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Download size={15} /> {pdfBusy ? 'Preparing PDF…' : 'Reports'}
+                  </button>
+                )}
+                <button className={showReports ? 'btn-primary' : 'btn-secondary'} onClick={() => setShowReports(v => !v)} aria-pressed={showReports}
+                  title="Every change made in the User Directory, with Old Value and New Value" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <History size={15} /> Change Log
+                </button>
+              </>
             )}
 
             {hasPermission('user-management') && (

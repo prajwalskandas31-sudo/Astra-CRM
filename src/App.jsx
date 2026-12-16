@@ -75,6 +75,7 @@ const AuditReportBlock = lazyNamed(() => import('./components/AuditReportBlock')
 const RaPeriodicReportBlock = lazyNamed(() => import('./components/RaPeriodicReportBlock'), 'RaPeriodicReportBlock');
 const AnnexureASaasBlock = lazyNamed(() => import('./components/AnnexureASaasBlock'), 'AnnexureASaasBlock');
 const RaComplianceBlock = lazyNamed(() => import('./components/RaComplianceBlock'), 'RaComplianceBlock');
+const SurveillanceReportsBlock = lazyNamed(() => import('./components/SurveillanceReportsBlock'), 'SurveillanceReportsBlock');
 const ServiceMasterBlock = lazyNamed(() => import('./components/ServiceMasterBlock'), 'ServiceMasterBlock');
 const ResearchRecommendationsBlock = lazyNamed(() => import('./components/ResearchRecommendationsBlock'), 'ResearchRecommendationsBlock');
 const SalaryBlock = lazyNamed(() => import('./components/SalaryBlock'), 'SalaryBlock');
@@ -329,6 +330,8 @@ const AppContent = () => {
         return <AnnexureASaasBlock />;
       case 'ra-compliance':
         return <RaComplianceBlock />;
+      case 'surveillance-reports':
+        return hasPermission('surveillance-reports') ? <SurveillanceReportsBlock /> : null;
       case 'telegram-control':
         return <TelegramControlBlock />;
       case 'lead-reassignment':

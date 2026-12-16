@@ -7,7 +7,7 @@ import time
 import jwt
 from datetime import datetime, timedelta
 from typing import Optional
-from fastapi import HTTPException, Security, status, Depends
+from fastapi import HTTPException, Request, Security, status, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 try:
     from backend import store
@@ -190,7 +190,7 @@ def public_user(user: dict, viewer: Optional[dict] = None) -> dict:
     return out
 
 
-def get_current_user(credentials: HTTPAuthorizationCredentials = Security(security)):
+def get_current_user(request: Request, credentials: HTTPAuthorizationCredentials = Security(security)):
     token = credentials.credentials
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"require": ["exp", "sub"]})
@@ -202,6 +202,12 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Security(securi
         raise HTTPException(status_code=401, detail="Session is no longer valid. Please sign in again.")
     if user.get("status") != "Active":
         raise HTTPException(status_code=403, detail="Account is disabled/inactive. Contact Super Admin.")
+    # IP Guard: only from an address registered on the user's profile (backend/ip_guard.py)
+    try:
+        from backend import ip_guard
+    except ImportError:
+        import ip_guard
+    ip_guard.check_request(user, request)
     return user
 
 

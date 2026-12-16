@@ -537,6 +537,15 @@ export const WelcomeKitSender = ({ sales, onSent, initialSaleId = '' }) => {
                 : 'attached once the client completes the e-sign'}
             </div>
           )}
+          {preview.invoice && (
+            <div style={{ ...btn }}>
+              <FileSignature size={14} color={preview.invoice.generated ? '#10b981' : 'var(--text-muted)'} />
+              <strong>Invoice:</strong>{' '}
+              {preview.invoice.generated
+                ? `attached (${preview.invoice.number})`
+                : 'generated automatically when sending and attached (needs the client\'s e-sign to be complete)'}
+            </div>
+          )}
           {preview.lastSent && (
             <div style={{ color: '#f59e0b' }}>
               Already sent on {new Date(preview.lastSent.sentAt).toLocaleString('en-IN')} by {preview.lastSent.sentBy}

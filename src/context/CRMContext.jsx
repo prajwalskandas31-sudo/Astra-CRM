@@ -789,6 +789,13 @@ export const CRM_FEATURES = [
     defaultForRoles: ['Super Admin']
   },
   {
+    id: 'surveillance-reports',
+    name: 'Surveillance Reports',
+    category: 'Administration & Governance',
+    description: 'Compliance sub-block: every client who has completed payment, filtered by e-Sign completion date, with Yes / No for MITC, KRA, Welcome Kit, Service Enable and Service Disable; Excel download. Checked by the server too (backend/surveillance_report.py).',
+    defaultForRoles: ['Super Admin', 'Admin']
+  },
+  {
     id: 'ra-compliance',
     name: 'RA Monthly Compliance Tracker',
     category: 'Administration & Governance',
@@ -1666,7 +1673,9 @@ export const CRMProvider = ({ children }) => {
         const res = await fetch(`${API_BASE_URL}/auth/me`, { headers: authHeaders() });
         if (cancelled) return;
         if (!res.ok) {
+          const detail = res.status === 401 ? await res.json().then(b => b?.detail || '').catch(() => '') : '';
           handleLogout();
+          if (/IP address/i.test(detail)) setLoginError(detail);   // IP Guard: tell the user why
           return;
         }
         const me = await res.json();
@@ -1903,6 +1912,18 @@ export const CRMProvider = ({ children }) => {
     localStorage.removeItem(DISCLAIMER_ACK_KEY);
     setDisclaimerAck('');
   };
+
+  // The server ended this session mid-way (e.g. IP Guard: the address is not registered): sign out and say why
+  useEffect(() => {
+    const onEnded = (e) => {
+      if (!localStorage.getItem('crm_token')) return;
+      handleLogout();
+      if (e.detail) setLoginError(e.detail);
+    };
+    window.addEventListener('crm-session-ended', onEnded);
+    return () => window.removeEventListener('crm-session-ended', onEnded);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // User Actions
   const addUser = async (userData) => {

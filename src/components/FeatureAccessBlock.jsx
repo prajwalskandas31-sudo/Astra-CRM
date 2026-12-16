@@ -80,6 +80,7 @@ const FEATURE_ICONS = {
   'ra-periodic-report': ScrollText,
   'annexure-a-saas': Cloud,
   'ra-compliance': ShieldAlert,
+  'surveillance-reports': Eye,
   'register-sale': CheckCircle2,
   'lead-summary': PieChart,
   'system-settings': Settings,

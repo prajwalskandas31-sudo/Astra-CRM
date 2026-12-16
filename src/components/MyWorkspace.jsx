@@ -27,6 +27,26 @@ import { lazyNamed } from '../lib/lazyNamed';
 import { postCallLocked, LOCKED_POST_CALL } from '../lib/clientInfoLock';
 import '../styles/dashboard.css';
 
+// A history entry that records the lead being given to someone ("Allocated to…", "Reassigned to…", …)
+const ASSIGN_NOTE = /\b(re)?assign|allocat/i;
+// The day (YYYY-MM-DD) the lead was last assigned: the latest assignment note in its history,
+// else when it was uploaded or created. Every stored date starts with an ISO day.
+function leadAssignedDay(lead) {
+  const history = Array.isArray(lead?.history) ? lead.history : [];
+  let day = '';
+  for (const h of history) {
+    const d = String(h?.date || '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d) && ASSIGN_NOTE.test(h?.text || '') && d > day) day = d;
+  }
+  if (day) return day;
+  const fallback = String(lead?.assignedAt || lead?.uploadedAt || lead?.createdAt || lead?.date || history[0]?.date || '').slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(fallback) ? fallback : '';
+}
+const fmtDay = (iso) => {
+  const [y, m, d] = iso.split('-');
+  return `${d}/${m}/${y}`;
+};
+
 // Loaded when first opened: Lead History brings the Excel library, the client form is large
 const LeadHistoryBlock = lazyNamed(() => import('./LeadHistoryBlock'), 'LeadHistoryBlock');
 const ClientInformationModal = lazyNamed(() => import('./ClientInformationModal'), 'ClientInformationModal');
@@ -96,6 +116,10 @@ export const MyWorkspace = ({ initialStage = null }) => {
   const [phoneQuery, setPhoneQuery] = useState('');
   // Language filter on the Assigned Leads table ('All' = every language)
   const [languageFilter, setLanguageFilter] = useState('All');
+  // Assigned-date range on the Assigned Leads table ('' = open end), as YYYY-MM-DD
+  const [assignedFrom, setAssignedFrom] = useState('');
+  const [assignedTo, setAssignedTo] = useState('');
+  const dateFilterOn = Boolean(assignedFrom || assignedTo);
 
   // Recomputed only when the leads or the filter change, not on every keystroke in the call form
   const scopedLeads = useMemo(() => {
@@ -157,13 +181,33 @@ export const MyWorkspace = ({ initialStage = null }) => {
     return { all, byUser };
   }, [leads, users, isSuperAdmin]);
 
+  // Leads inside the assigned-date range. Every count and filter below starts from this list,
+  // so the date range works together with "Show leads of", the shortcuts and the language filter.
+  const datedLeads = useMemo(() => {
+    if (!dateFilterOn) return scopedLeads;
+    return scopedLeads.filter(l => {
+      const day = leadAssignedDay(l);
+      if (!day) return false;
+      if (assignedFrom && day < assignedFrom) return false;
+      if (assignedTo && day > assignedTo) return false;
+      return true;
+    });
+  }, [scopedLeads, dateFilterOn, assignedFrom, assignedTo]);
+  const applyDatePreset = (preset) => {
+    const day = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const now = new Date();
+    if (preset === 'today') { setAssignedFrom(day(now)); setAssignedTo(day(now)); }
+    else if (preset === '7d') { const s = new Date(now); s.setDate(s.getDate() - 6); setAssignedFrom(day(s)); setAssignedTo(day(now)); }
+    else if (preset === 'month') { setAssignedFrom(day(new Date(now.getFullYear(), now.getMonth(), 1))); setAssignedTo(day(now)); }
+  };
+
   // Contact-number search: digits only, so "+91 84949-53754" and "8494953754" both match
   const phoneQueryDigits = phoneQuery.replace(/\D/g, '');
   const leadLanguage = (l) => (l.language || 'English').trim();
   // The languages of the leads in view, with how many of each, for the Language filter
   const languageCounts = useMemo(() => {
     const counts = new Map();
-    scopedLeads.forEach(l => {
+    datedLeads.forEach(l => {
       const lang = leadLanguage(l);
       const key = lang.toLowerCase();
       const entry = counts.get(key) || { label: lang, count: 0 };
@@ -171,8 +215,8 @@ export const MyWorkspace = ({ initialStage = null }) => {
       counts.set(key, entry);
     });
     return [...counts.entries()].map(([key, v]) => ({ key, ...v })).sort((a, b) => a.label.localeCompare(b.label));
-  }, [scopedLeads]);
-  const filteredLeads = scopedLeads.filter(l => {
+  }, [datedLeads]);
+  const filteredLeads = datedLeads.filter(l => {
     if (selectedDispFilter !== 'All' && l.disposition !== selectedDispFilter) return false;
     if (languageFilter !== 'All' && leadLanguage(l).toLowerCase() !== languageFilter) return false;
     if (phoneQueryDigits && !String(l.phone || '').replace(/\D/g, '').includes(phoneQueryDigits)) return false;
@@ -341,9 +385,9 @@ export const MyWorkspace = ({ initialStage = null }) => {
   // Lead count per disposition for the shortcut dropdown, in one pass
   const dispCounts = useMemo(() => {
     const counts = new Map();
-    scopedLeads.forEach(l => counts.set(l.disposition, (counts.get(l.disposition) || 0) + 1));
+    datedLeads.forEach(l => counts.set(l.disposition, (counts.get(l.disposition) || 0) + 1));
     return counts;
-  }, [scopedLeads]);
+  }, [datedLeads]);
   // A stage picked on the dashboard can be a disposition switched off in the shortcuts: keep it selectable
   const filterIsHidden = selectedDispFilter !== 'All' && !visibleDispositions.some(d => d.name === selectedDispFilter);
 
@@ -395,7 +439,7 @@ export const MyWorkspace = ({ initialStage = null }) => {
               onChange={(e) => setSelectedDispFilter(e.target.value)}
               title="Show only the leads with this disposition"
             >
-              <option value="All">All Dispositions ({scopedLeads.length})</option>
+              <option value="All">All Dispositions ({datedLeads.length})</option>
               {visibleDispositions.map(d => (
                 <option key={d.id} value={d.name}>{d.name} ({dispCounts.get(d.name) || 0})</option>
               ))}
@@ -412,6 +456,41 @@ export const MyWorkspace = ({ initialStage = null }) => {
           {visibleDispositions.length === 0 && (
             <span className="ws-shortcuts-hint">All shortcuts are switched off. Use Manage Shortcuts to turn some on.</span>
           )}
+        </div>
+
+        <div className="ws-shortcuts-field ws-date-field">
+          <span className="ws-shortcuts-label" id="ws-date-label">
+            <Calendar size={13} /> Assigned Date Range
+          </span>
+          <div className={`ws-date-range ${dateFilterOn ? 'is-filtered' : ''}`} role="group" aria-labelledby="ws-date-label">
+            <input
+              type="date"
+              value={assignedFrom}
+              max={assignedTo || undefined}
+              onChange={(e) => setAssignedFrom(e.target.value)}
+              aria-label="Assigned from date"
+              title="From date"
+            />
+            <span className="ws-date-sep">to</span>
+            <input
+              type="date"
+              value={assignedTo}
+              min={assignedFrom || undefined}
+              onChange={(e) => setAssignedTo(e.target.value)}
+              aria-label="Assigned to date"
+              title="To date"
+            />
+            {dateFilterOn && (
+              <button type="button" className="ws-date-clear" onClick={() => { setAssignedFrom(''); setAssignedTo(''); }} title="Clear the date range" aria-label="Clear date range">
+                <X size={14} />
+              </button>
+            )}
+          </div>
+          <div className="ws-date-presets">
+            <button type="button" onClick={() => applyDatePreset('today')}>Today</button>
+            <button type="button" onClick={() => applyDatePreset('7d')}>Last 7 days</button>
+            <button type="button" onClick={() => applyDatePreset('month')}>This month</button>
+          </div>
         </div>
 
         <div className="ws-shortcuts-actions">
@@ -458,6 +537,7 @@ export const MyWorkspace = ({ initialStage = null }) => {
                 : `Your leads • ${scopedLeads.length} assigned ${scopedLeads.length === 1 ? 'lead' : 'leads'}`}
               {selectedDispFilter !== 'All' && ` • showing ${filteredLeads.length} ${selectedDispFilter}`}
               {phoneQueryDigits && ` • ${filteredLeads.length} matching ${phoneQuery.trim()}`}
+              {dateFilterOn && ` • ${datedLeads.length} assigned ${assignedFrom && assignedTo ? (assignedFrom === assignedTo ? `on ${fmtDay(assignedFrom)}` : `${fmtDay(assignedFrom)} – ${fmtDay(assignedTo)}`) : assignedFrom ? `since ${fmtDay(assignedFrom)}` : `up to ${fmtDay(assignedTo)}`}`}
               {languageFilter !== 'All' && ` • ${filteredLeads.length} in ${languageCounts.find(c => c.key === languageFilter)?.label || languageFilter}`}
             </p>
           </div>
@@ -486,7 +566,7 @@ export const MyWorkspace = ({ initialStage = null }) => {
                 className={languageFilter !== 'All' ? 'is-filtered' : ''}
                 style={{ fontSize: '0.8rem', padding: '5px 10px', borderRadius: 'var(--radius-md)', background: 'var(--bg-input)', border: `1px solid ${languageFilter !== 'All' ? 'var(--accent)' : 'var(--border-color)'}`, color: 'var(--text-primary)' }}
               >
-                <option value="All">All languages ({scopedLeads.length})</option>
+                <option value="All">All languages ({datedLeads.length})</option>
                 {languageCounts.map(c => (
                   <option key={c.key} value={c.key}>{c.label} ({c.count})</option>
                 ))}
@@ -538,7 +618,9 @@ export const MyWorkspace = ({ initialStage = null }) => {
               {filteredLeads.length === 0 ? (
                 <tr>
                   <td colSpan={6} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
-                    {languageFilter !== 'All' && !phoneQueryDigits && selectedDispFilter === 'All'
+                    {dateFilterOn && !phoneQueryDigits && selectedDispFilter === 'All' && languageFilter === 'All'
+                      ? 'No leads were assigned in this date range.'
+                      : languageFilter !== 'All' && !phoneQueryDigits && selectedDispFilter === 'All'
                       ? 'No assigned leads in this language.'
                       : phoneQueryDigits
                       ? `No assigned lead with a contact number matching "${phoneQuery.trim()}".`

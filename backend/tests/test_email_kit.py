@@ -254,9 +254,37 @@ def test_welcome_kit_without_a_generated_invoice_attaches_none(crm, sa, smtp, mo
     res = crm.client.post("/api/email/welcome-kit/send", json={"saleId": "sale-noinv"}, headers=sa)
     assert res.status_code == 200, res.text
     assert res.json()["invoiceAttached"] is False and res.json()["invoiceNumber"] is None
+    assert "not e-signed" in res.json()["invoiceNote"]
     assert attachments(smtp.sent[-1]) == [("Kit.pdf", b"kit")]
     pv = crm.client.get("/api/email/welcome-kit/preview/sale-noinv", headers=sa).json()
     assert pv["invoice"] == {"number": None, "generated": False}
+
+
+def test_esigned_client_without_an_invoice_gets_one_generated_and_attached(crm, sa, smtp, monkeypatch):
+    configure(crm, sa)
+    clear_slots(crm, sa)
+    upload(crm, sa, 1, "Kit.pdf", b"kit")
+    add_sale(crm, "sale-auto", eSignStatus="Completed", eSignDocumentId="DOC-AUTO", serviceOpted="NSE Derivatives",
+             fullClientInfo={"clientName": "Ravi Kumar", "email": "client@example.com", "serviceName": "NSE Derivatives",
+                             "grossSales": "11800", "netSales": "10000", "gst": "1800", "clientState": "Karnataka"})
+    dispatched(crm, "sale-auto", "DOC-AUTO", status="COMPLETED")
+    monkeypatch.setattr(crm.leegality, "fetch_completed_pdf", lambda doc, kind: ("COMPLETED", b"%PDF signed"))
+    monkeypatch.setattr(crm.leegality, "kyc_documents", lambda *a: [])
+    assert crm.store.get("clientInvoices", "sale-auto") is None
+
+    res = crm.client.post("/api/email/welcome-kit/send", json={"saleId": "sale-auto"}, headers=sa)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["invoiceAttached"] is True and body["invoiceNumber"] and body["invoiceNote"] is None
+    saved = crm.store.get("clientInvoices", "sale-auto")
+    assert saved["number"] == body["invoiceNumber"] and saved["generatedFor"] == "Welcome Kit"
+    names = [n for n, _ in attachments(smtp.sent[-1])]
+    assert names[-1] == f"Invoice {body['invoiceNumber'].replace('/', '-')}.pdf"
+    assert attachments(smtp.sent[-1])[-1][1].startswith(b"%PDF")
+
+    # Sending again re-attaches the same invoice; no new number is used
+    again = crm.client.post("/api/email/welcome-kit/send", json={"saleId": "sale-auto"}, headers=sa).json()
+    assert again["invoiceNumber"] == body["invoiceNumber"]
 
 
 def test_document_not_yet_signed_sends_files_without_agreement(crm, sa, smtp, monkeypatch):

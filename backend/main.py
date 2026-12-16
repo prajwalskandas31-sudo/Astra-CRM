@@ -38,6 +38,8 @@ try:
     from backend import ra_periodic_report
     from backend import annexure_a_saas
     from backend import ra_compliance
+    from backend import surveillance_report
+    from backend import ip_guard
     from backend import extended_service
     from backend import user_nism
     from backend import user_snapshot
@@ -75,6 +77,8 @@ except ImportError:
     import ra_periodic_report
     import annexure_a_saas
     import ra_compliance
+    import surveillance_report
+    import ip_guard
     import extended_service
     import user_nism
     import user_snapshot
@@ -167,6 +171,8 @@ app.include_router(audit_report.router)
 app.include_router(ra_periodic_report.router)
 app.include_router(annexure_a_saas.router)
 app.include_router(ra_compliance.router)
+app.include_router(surveillance_report.router)
+app.include_router(ip_guard.router)
 app.include_router(extended_service.router)
 app.include_router(user_nism.router)
 app.include_router(user_snapshot.router)
@@ -489,6 +495,8 @@ def login(req: LoginRequest, request: Request):
     if user["status"] != "Active":
         audit.record("login_failed", f"Sign-in refused: account is {user['status']}", actor=audit._actor_of(user), status=403)
         raise HTTPException(status_code=403, detail="Account is disabled/inactive. Contact Super Admin.")
+
+    ip_guard.check_login(user, request)   # IP Guard: only from an address registered on the user's profile
 
     audit.set_actor(user)
     audit.record("login", f"{user.get('name') or user['id']} signed in (as '{typed}')", actor=audit._actor_of(user), status=200)
