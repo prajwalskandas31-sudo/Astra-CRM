@@ -53,6 +53,9 @@ export const sendWelcomeKit = (saleId) =>
 
 export const getWelcomeKitLog = () => json('/email/welcome-kit/log');
 
+/** {saleId: {status: 'delivered' | 'undelivered', at, by, to, detail}}; a client missing here has no kit generated yet. */
+export const getWelcomeKitStatus = () => json('/email/welcome-kit/status');
+
 /** One-line summary of a completed send, for toasts. */
 export const describeSend = (r) => {
   const files = r.attachments.length;

@@ -3,6 +3,7 @@ import { useCRM } from '../context/CRMContext';
 import { useToast } from './ToastNotification';
 import { todayKey } from '../services/serviceTenure';
 import { norm, buildDescendants } from '../lib/teamScope';
+import { TablePager, usePagination } from './ListControls';
 import {
   PhoneCall,
   Layers,
@@ -171,7 +172,8 @@ const DateRangeBar = ({ mode, setMode, from, to, setFrom, setTo }) => {
 
 /* ─── Leads by data set × disposition ──────────────────────────────────── */
 
-const DataSetTable = ({ leads, ownerIds, dispositions }) => {
+const DataSetTable = ({ leads, ownerIds, dispositions, people = [], resetKey = '' }) => {
+  const nameOf = useMemo(() => new Map(people.map(p => [p.id, p.name])), [people]);
   const { rows, columns, totals } = useMemo(() => {
     const byDataSet = new Map();
     const seen = new Map();
@@ -180,9 +182,10 @@ const DataSetTable = ({ leads, ownerIds, dispositions }) => {
       if (!owner || !ownerIds.has(owner)) return;
       const ds = dataSetOf(l);
       const disp = l.disposition || NEW_LEAD;
-      if (!byDataSet.has(ds)) byDataSet.set(ds, { name: ds, total: 0, counts: {} });
+      if (!byDataSet.has(ds)) byDataSet.set(ds, { name: ds, total: 0, counts: {}, holders: new Map() });
       const row = byDataSet.get(ds);
       row.total += 1;
+      row.holders.set(owner, (row.holders.get(owner) || 0) + 1);
       row.counts[disp] = (row.counts[disp] || 0) + 1;
       seen.set(disp, (seen.get(disp) || 0) + 1);
     });
@@ -198,11 +201,12 @@ const DataSetTable = ({ leads, ownerIds, dispositions }) => {
     });
     return { rows: list, columns: cols, totals: tot };
   }, [leads, ownerIds, dispositions]);
+  const pager = usePagination(rows, resetKey);
 
   return (
     <Section
       title="Leads by Data Set & Disposition"
-      subtitle={`The current lead pool (not limited to the period). "${NEW_LEAD}" is what is still available to call.`}
+      subtitle={`The current lead pool (not limited to the period). "${NEW_LEAD}" is what is still available to call. Under each data set: the team members holding its leads.`}
     >
       {rows.length === 0 ? (
         <Empty>No leads are assigned here yet.</Empty>
@@ -221,9 +225,19 @@ const DataSetTable = ({ leads, ownerIds, dispositions }) => {
               </tr>
             </thead>
             <tbody>
-              {rows.map(r => (
+              {pager.pageItems.map(r => (
                 <tr key={r.name}>
-                  <td style={{ fontWeight: 600, wordBreak: 'break-word' }}>{r.name}</td>
+                  <td style={{ wordBreak: 'break-word', minWidth: '180px' }}>
+                    <div style={{ fontWeight: 600 }}>{r.name}</div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '4px' }}>
+                      {[...r.holders.entries()].sort((a, b) => b[1] - a[1]).map(([id, n]) => (
+                        <span key={id} className="badge" title={`${nameOf.get(id) || 'Unknown'} holds ${n} lead${n === 1 ? '' : 's'} of this data set`}
+                          style={{ fontSize: '0.68rem', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--accent-border, transparent)' }}>
+                          {nameOf.get(id) || 'Unknown'} · {n}
+                        </span>
+                      ))}
+                    </div>
+                  </td>
                   {columns.map(c => (
                     <td key={c} style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums', ...(c === NEW_LEAD ? { fontWeight: 700, color: 'var(--status-success)' } : {}) }}>
                       {r.counts[c] || 0}
@@ -243,6 +257,7 @@ const DataSetTable = ({ leads, ownerIds, dispositions }) => {
               )}
             </tbody>
           </table>
+          <div style={{ padding: '0 18px 12px' }}><TablePager pager={pager} label="data sets" /></div>
         </div>
       )}
     </Section>
@@ -276,7 +291,9 @@ const CallsByOutcome = ({ stats }) => {
 
 /* ─── People table (one row per executive) ─────────────────────────────── */
 
-const PeopleTable = ({ title, subtitle, people, statsFor, singleDay }) => (
+const PeopleTable = ({ title, subtitle, people, statsFor, singleDay, resetKey = '' }) => {
+  const pager = usePagination(people, resetKey);
+  return (
   <Section title={title} subtitle={subtitle}>
     {people.length === 0 ? (
       <Empty>Nobody is assigned here yet.</Empty>
@@ -295,7 +312,7 @@ const PeopleTable = ({ title, subtitle, people, statsFor, singleDay }) => (
             </tr>
           </thead>
           <tbody>
-            {people.map(p => {
+            {pager.pageItems.map(p => {
               const s = statsFor(p.id);
               return (
                 <tr key={p.id}>
@@ -314,14 +331,18 @@ const PeopleTable = ({ title, subtitle, people, statsFor, singleDay }) => (
             })}
           </tbody>
         </table>
+        <div style={{ padding: '0 18px 12px' }}><TablePager pager={pager} label="executives" /></div>
       </div>
     )}
   </Section>
-);
+  );
+};
 
 /* ─── Team comparison (Admin / Super Admin) ────────────────────────────── */
 
-const TeamComparison = ({ teams, sumStats, onOpen }) => (
+const TeamComparison = ({ teams, sumStats, onOpen, resetKey = '' }) => {
+  const pager = usePagination(teams, resetKey);
+  return (
   <Section title="Teams" subtitle="Each Team Leader's executives added up. Select a team to see its executives.">
     {teams.length === 0 ? (
       <Empty>No teams yet. Executives join a team through "Reports To" in the User Directory.</Empty>
@@ -340,7 +361,7 @@ const TeamComparison = ({ teams, sumStats, onOpen }) => (
             </tr>
           </thead>
           <tbody>
-            {teams.map(t => {
+            {pager.pageItems.map(t => {
               const s = sumStats(t.members.map(m => m.id));
               return (
                 <tr key={t.id}>
@@ -363,10 +384,12 @@ const TeamComparison = ({ teams, sumStats, onOpen }) => (
             })}
           </tbody>
         </table>
+        <div style={{ padding: '0 18px 12px' }}><TablePager pager={pager} label="teams" /></div>
       </div>
     )}
   </Section>
-);
+  );
+};
 
 /* ─── Attendance marking ───────────────────────────────────────────────── */
 
@@ -516,14 +539,16 @@ const SECTION_TITLES = {
 export const TeamPerformanceBlock = ({ section = null }) => {
   const {
     users = [], leads = [], sales = [], paidClients = [], dispositions = [],
-    callStats = [], attendance = [], currentUser, simulatedRole
+    callStats = [], attendance = [], branches = [], currentUser, simulatedRole
   } = useCRM();
 
   const today = todayKey();
   const [mode, setMode] = useState('today');
   const [rangeFrom, setRangeFrom] = useState(today);
   const [rangeTo, setRangeTo] = useState(today);
-  const [scope, setScope] = useState('all'); // Admin / Super Admin: 'all', a team id, or 'user:<id>'
+  // Admin / Super Admin: whole company, or one branch / manager / team / executive
+  const [level, setLevelState] = useState('all'); // 'all' | 'branch' | 'manager' | 'team' | 'user'
+  const [pick, setPick] = useState('');
 
   const [from, to] = mode === 'today'
     ? [today, today]
@@ -650,7 +675,7 @@ export const TeamPerformanceBlock = ({ section = null }) => {
         {dateBar}
         {!onlySection && kpis(mine, 'You')}
         {showing('calls') && <CallsByOutcome stats={mine} />}
-        {showing('leads') && <DataSetTable leads={leads} ownerIds={ownIds} dispositions={dispositions} />}
+        {showing('leads') && <DataSetTable leads={leads} ownerIds={ownIds} dispositions={dispositions} people={me ? [me] : []} />}
         {(onlySection === 'teams' || onlySection === 'executives') && notHere('Teams and executives are shown to Team Leaders, Managers, Admins and Super Admins. Your own numbers are under Calls by Outcome and Leads by Data Set & Disposition.')}
       </div>
     );
@@ -667,7 +692,7 @@ export const TeamPerformanceBlock = ({ section = null }) => {
         {dateBar}
         {!onlySection && kpis(totals, `${members.length} executive${members.length === 1 ? '' : 's'}`)}
         {showing('executives') && <PeopleTable title="Executives" subtitle="Each executive's numbers for the period." people={members} statsFor={statsFor} singleDay={singleDay} />}
-        {showing('leads') && <DataSetTable leads={leads} ownerIds={new Set(ids)} dispositions={dispositions} />}
+        {showing('leads') && <DataSetTable leads={leads} ownerIds={new Set(ids)} dispositions={dispositions} people={members} />}
         {showing('calls') && <CallsByOutcome stats={totals} />}
         {onlySection === 'teams' && notHere("The team comparison is shown to Admins and Super Admins. Your team's executives are under All Executives.")}
       </div>
@@ -675,12 +700,47 @@ export const TeamPerformanceBlock = ({ section = null }) => {
   }
 
   /* Admin / Super Admin ───────────────────────────────────────────────── */
-  const selectedTeam = teams.find(t => t.id === scope);
-  const selectedUser = scope.startsWith('user:') ? activeUsers.find(u => u.id === scope.slice(5)) : null;
-  const scopeMembers = selectedTeam ? selectedTeam.members : selectedUser ? [selectedUser] : allFrontline;
+  const companyLabel = isSuperAdmin ? 'Whole company' : 'All teams';
+  const byName = (a, b) => String(a.name || '').localeCompare(String(b.name || ''));
+  const branchOf = (u) => u.branchId || '__none';
+  const branchLabel = (id) => (id === '__none' ? 'No branch set' : branches.find(b => b.id === id)?.name || 'Unknown branch');
+  const managers = activeUsers.filter(u => u.role === 'Manager').sort(byName);
+  const choices = {
+    branch: [...new Set(allFrontline.map(branchOf))]
+      .map(id => ({ value: id, label: `${branchLabel(id)} (${allFrontline.filter(u => branchOf(u) === id).length})` }))
+      .sort((a, b) => (a.value === '__none') - (b.value === '__none') || a.label.localeCompare(b.label)),
+    manager: managers.map(m => ({ value: m.id, label: `${m.name} (${frontlineBelow(m).length})` })),
+    team: teams.map(t => ({ value: t.id, label: `${t.label} (${t.members.length})` })),
+    user: [...allFrontline].sort(byName).map(u => ({ value: u.id, label: `${u.name}${u.reportingTo ? ` · ${u.reportingTo}` : ''}` })),
+  };
+  const setLevel = (next) => {
+    setLevelState(next);
+    setPick(next === 'all' ? '' : (choices[next]?.[0]?.value || ''));
+  };
+  const showAll = () => { setLevelState('all'); setPick(''); };
+  const openTeam = (teamId) => { setLevelState('team'); setPick(teamId); };
+
+  const selectedTeam = level === 'team' ? teams.find(t => t.id === pick) : null;
+  const selectedUser = level === 'user' ? activeUsers.find(u => u.id === pick) : null;
+  const selectedManager = level === 'manager' ? activeUsers.find(u => u.id === pick) : null;
+  const scopeMembers = level === 'branch' ? allFrontline.filter(u => branchOf(u) === pick)
+    : selectedManager ? frontlineBelow(selectedManager)
+    : selectedTeam ? selectedTeam.members
+    : selectedUser ? [selectedUser]
+    : allFrontline;
   const scopeIds = scopeMembers.map(m => m.id);
+  const scopeSet = new Set(scopeIds);
   const scopeTotals = sumStats(scopeIds);
-  const scopeName = selectedTeam ? selectedTeam.label : selectedUser ? selectedUser.name : (isSuperAdmin ? 'Whole company' : 'All teams');
+  const scopeName = level === 'branch' ? branchLabel(pick)
+    : selectedManager ? `${selectedManager.name}'s people`
+    : selectedTeam ? selectedTeam.label
+    : selectedUser ? selectedUser.name
+    : companyLabel;
+  // The teams with someone in scope (a branch or manager shows the teams it covers, with just those members)
+  const scopedTeams = level === 'all' ? teams
+    : teams.map(t => ({ ...t, members: t.members.filter(m => scopeSet.has(m.id)) })).filter(t => t.members.length);
+  const resetKey = `${level}|${pick}`;
+  const LEVELS = [['all', companyLabel], ['branch', 'Branch'], ['manager', 'Manager'], ['team', 'Team'], ['user', 'Executive']];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -691,41 +751,47 @@ export const TeamPerformanceBlock = ({ section = null }) => {
           ? `Every team and executive in the company (${allFrontline.length} executives, ${teams.length} team${teams.length === 1 ? '' : 's'}).`
           : `Compare teams and drill into any team or executive (${allFrontline.length} executives).`}
       >
-        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
-          Show
-          <select className="select-filter" value={scope} onChange={e => setScope(e.target.value)} style={{ minWidth: '200px' }} aria-label="Team or executive to show">
-            <option value="all">{isSuperAdmin ? 'Whole company' : 'All teams'}</option>
-            <optgroup label="Teams">
-              {teams.map(t => <option key={t.id} value={t.id}>{t.label} ({t.members.length})</option>)}
-            </optgroup>
-            <optgroup label="Executives">
-              {[...allFrontline].sort((a, b) => a.name.localeCompare(b.name)).map(u => (
-                <option key={u.id} value={`user:${u.id}`}>{u.name}{u.reportingTo ? ` · ${u.reportingTo}` : ''}</option>
-              ))}
-            </optgroup>
+        <div role="group" aria-label="Show performance for" style={{ display: 'inline-flex', gap: '4px', padding: '3px', borderRadius: '999px', border: '1px solid var(--border-color)', background: 'var(--bg-input)', flexWrap: 'wrap' }}>
+          {LEVELS.map(([key, label]) => (
+            <button key={key} type="button" aria-pressed={level === key} onClick={() => (key === 'all' ? showAll() : setLevel(key))}
+              disabled={key !== 'all' && !choices[key].length}
+              title={key !== 'all' && !choices[key].length ? `No ${label.toLowerCase()} to pick` : undefined}
+              style={{
+                padding: '5px 12px', fontSize: '0.78rem', fontWeight: 600, borderRadius: '999px', border: 0, cursor: 'pointer',
+                background: level === key ? 'var(--accent)' : 'transparent', color: level === key ? '#fff' : 'var(--text-secondary)',
+                opacity: key !== 'all' && !choices[key].length ? 0.45 : 1
+              }}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {level !== 'all' && (
+          <select className="select-filter" value={pick} onChange={e => setPick(e.target.value)} style={{ minWidth: '220px' }}
+            aria-label={`Which ${LEVELS.find(l => l[0] === level)[1].toLowerCase()}`}>
+            {choices[level].map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
-        </label>
-        {scope !== 'all' && (
-          <button type="button" className="btn-secondary" onClick={() => setScope('all')} style={{ padding: '6px 12px', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-            <RotateCcw size={13} /> {isSuperAdmin ? 'Whole company' : 'All teams'}
+        )}
+        {level !== 'all' && (
+          <button type="button" className="btn-secondary" onClick={showAll} style={{ padding: '6px 12px', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+            <RotateCcw size={13} /> {companyLabel}
           </button>
         )}
       </Header>
       {dateBar}
       {!onlySection && kpis(scopeTotals, scopeName)}
-      {/* Opened on its own, Teams stays visible after "View team" so the chosen team's executives show below it */}
-      {(scope === 'all' || onlySection === 'teams') && showing('teams') && <TeamComparison teams={teams} sumStats={sumStats} onOpen={setScope} />}
-      {!selectedUser && (showing('executives') || (onlySection === 'teams' && selectedTeam)) && (
+      {showing('teams') && !selectedUser && <TeamComparison teams={scopedTeams} sumStats={sumStats} onOpen={openTeam} resetKey={resetKey} />}
+      {(showing('executives') || (onlySection === 'teams' && selectedTeam)) && (
         <PeopleTable
-          title={selectedTeam ? `${selectedTeam.label}: Executives` : 'All Executives'}
+          title={level === 'all' ? 'All Executives' : `${scopeName}: Executives`}
           subtitle="Each executive's numbers for the period."
-          people={[...scopeMembers].sort((a, b) => a.name.localeCompare(b.name))}
+          people={[...scopeMembers].sort(byName)}
           statsFor={statsFor}
           singleDay={singleDay}
+          resetKey={resetKey}
         />
       )}
-      {onlySection === 'executives' && selectedUser && notHere(`${selectedUser.name} is selected. Pick a team or "${isSuperAdmin ? 'Whole company' : 'All teams'}" under Show to list executives.`)}
-      {showing('leads') && <DataSetTable leads={leads} ownerIds={new Set(scopeIds)} dispositions={dispositions} />}
+      {onlySection === 'teams' && selectedUser && notHere(`${selectedUser.name} is selected. Pick a branch, manager, team or "${companyLabel}" to compare teams.`)}
+      {showing('leads') && <DataSetTable leads={leads} ownerIds={scopeSet} dispositions={dispositions} people={scopeMembers} resetKey={resetKey} />}
       {showing('calls') && <CallsByOutcome stats={scopeTotals} />}
     </div>
   );

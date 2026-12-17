@@ -461,3 +461,33 @@ def test_ekyc_files_only_come_from_the_recipients_own_signer_entry(crm, fake_lee
 def test_certificate_text_is_escaped(crm):
     pdf = crm.leegality._certificate_pdf('<img src="/etc/passwd" width="9" height="9"/>Ravi', "DOC<b>", {"name": "R<i>"}, {}, None)
     assert pdf.startswith(b"%PDF")
+
+
+def test_kit_status_is_delivered_undelivered_or_not_generated(crm, sa, smtp, monkeypatch):
+    configure(crm, sa)
+    clear_slots(crm, sa)
+    upload(crm, sa, 1, "Kit.pdf")
+    crm.store.set_value(crm.email_kit.LOG, [])
+    crm.store.set_value(crm.email_kit.FAILURES, [])
+    from backend import email_failures
+    crm.store.set_value(email_failures.BOUNCES, {})
+    monkeypatch.setattr(crm.leegality, "fetch_completed_pdf", lambda *a: pytest.fail("no document"))
+    add_sale(crm, "sale-ok", email="ok@example.com")
+    add_sale(crm, "sale-bounced", email="gone@example.com")
+    add_sale(crm, "sale-noemail", email="")
+    add_sale(crm, "sale-never", email="later@example.com")
+    for sid in ("sale-ok", "sale-bounced"):
+        assert crm.client.post("/api/email/welcome-kit/send", json={"saleId": sid}, headers=sa).status_code == 200
+    assert crm.client.post("/api/email/welcome-kit/send", json={"saleId": "sale-noemail"}, headers=sa).status_code == 400
+    # The mail server returned the kit to gone@example.com after it was sent
+    crm.store.set_value(email_failures.BOUNCES, {"b1": {"key": "b1", "to": "gone@example.com", "at": "2999-01-01T00:00:00",
+                                                         "action": "failed", "diagnostic": "550 No such user"}})
+
+    res = crm.client.get("/api/email/welcome-kit/status", headers=sa)
+    assert res.status_code == 200, res.text
+    st = res.json()
+    assert st["sale-ok"]["status"] == "delivered"
+    assert st["sale-bounced"]["status"] == "undelivered" and "550" in st["sale-bounced"]["detail"]
+    assert st["sale-noemail"]["status"] == "undelivered"
+    assert "sale-never" not in st  # not generated yet
+    assert crm.client.get("/api/email/welcome-kit/status", headers=bearer(crm.token(EXEC))).status_code == 403

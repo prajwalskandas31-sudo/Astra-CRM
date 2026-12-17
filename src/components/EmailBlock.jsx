@@ -438,25 +438,30 @@ const SlotCard = ({ slot, canEdit, busy, onUpload, onRemove, onDownload }) => {
   );
 };
 
-const clientEmail = (s) => s.email || s.fullClientInfo?.email || s.clientInfo?.email || '';
+export const clientEmail = (s) => s.email || s.fullClientInfo?.email || s.clientInfo?.email || '';
 
-export const WelcomeKitSender = ({ sales, onSent, initialSaleId = '' }) => {
+export const WelcomeKitSender = ({ sales, onSent, initialSaleId = '', selectedSaleId }) => {
   const { showToast } = useToast();
   const [query, setQuery] = useState('');
   const [saleId, setSaleId] = useState(initialSaleId);
+  // A client picked from a list outside (Send Welcome Kit's filtered client list)
+  useEffect(() => { if (selectedSaleId) setSaleId(selectedSaleId); }, [selectedSaleId]);
   const [preview, setPreview] = useState(null);
   const [previewError, setPreviewError] = useState('');
   const [sending, setSending] = useState(false);
 
   const options = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return [...sales]
+    const list = [...sales]
       .filter(s => s.clientName)
       .filter(s => !q || s.clientName.toLowerCase().includes(q) || clientEmail(s).toLowerCase().includes(q))
       // E-signed clients first, then the newest
       .sort((a, b) => (b.eSignStatus === 'Completed') - (a.eSignStatus === 'Completed') || String(b.id).localeCompare(String(a.id)))
       .slice(0, 200);
-  }, [sales, query]);
+    // The chosen client stays listed even when the search hides them
+    const chosen = saleId && !list.some(s => s.id === saleId) && sales.find(s => s.id === saleId);
+    return chosen ? [chosen, ...list] : list;
+  }, [sales, query, saleId]);
 
   useEffect(() => {
     setPreview(null);

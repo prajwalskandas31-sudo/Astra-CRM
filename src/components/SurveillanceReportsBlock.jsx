@@ -5,6 +5,7 @@ import { useToast } from './ToastNotification';
 import { tableSheet, writeReport } from '../lib/reportExcel';
 import { useCanDownload } from '../lib/downloadAccess';
 import { backendFetch } from '../services/leegalityService';
+import { TablePager, usePagination } from './ListControls';
 
 // Compliance > Surveillance Reports (backend/surveillance_report.py): every client who has completed payment,
 // filtered by the day they completed the e-sign, with Yes / No for MITC, KRA, Welcome Kit, Service Enable and
@@ -70,6 +71,7 @@ export const SurveillanceReportsBlock = () => {
     return (data.rows || []).filter(r => [r.clientName, r.pan, r.phone, r.email, r.serviceName]
       .some(v => String(v || '').toLowerCase().includes(q)));
   }, [data, search]);
+  const pager = usePagination(rows, `${from}|${to}|${search}`);
 
   const exportExcel = () => {
     const header = ['S. No.', 'Client Name', 'PAN', 'Mobile', 'Email', 'Service', 'Tenure', 'e-Signed On', ...COLUMNS.map(c => c.label)];
@@ -166,9 +168,9 @@ export const SurveillanceReportsBlock = () => {
                   {loading ? 'Loading…' : (from || to || search) ? 'No paid clients match these filters.' : 'No clients have completed payment yet.'}
                 </td>
               </tr>
-            ) : rows.map((r, i) => (
-              <tr key={r.clientKey || i}>
-                <td style={{ color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>{i + 1}</td>
+            ) : pager.pageItems.map((r, i) => (
+              <tr key={r.clientKey || pager.start + i}>
+                <td style={{ color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>{pager.start + i + 1}</td>
                 <td>
                   <div style={{ fontWeight: 600 }}>{r.clientName || '—'}</div>
                   <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '2px' }}>
@@ -184,6 +186,9 @@ export const SurveillanceReportsBlock = () => {
             ))}
           </tbody>
         </table>
+      </div>
+      <div style={{ padding: '0 20px 14px' }}>
+        <TablePager pager={pager} label="clients" />
       </div>
     </div>
   );

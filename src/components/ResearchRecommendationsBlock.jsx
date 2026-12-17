@@ -8,6 +8,7 @@ import { backendFetch } from '../services/leegalityService';
 import { isBackendEnabled } from '../services/backendConfig';
 import { confirmAsync } from './ConfirmDialog';
 import { useCanDownload } from '../lib/downloadAccess';
+import { DateRangeFilter, TablePager, usePagination, inDayRange } from './ListControls';
 
 /*
  * Records for Research Recommendations: the register kept in the "Records for Research Recommendations"
@@ -118,15 +119,19 @@ export const ResearchRecommendationsBlock = () => {
   }, [researchRecommendations]);
   const [year, setYear] = useState(() => fyOf(todayKey()));
   const [query, setQuery] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     return researchRecommendations
       .filter(r => year === 'all' || fyOf(r.date) === year)
+      .filter(r => inDayRange(r.date, from, to))
       .filter(r => !q || COLUMNS.some(c => text(c.key === 'date' ? showDate(r.date) : r[c.key]).toLowerCase().includes(q))
         || [sourceLabel(r), r.callText].some(v => text(v).toLowerCase().includes(q)))
       .sort(bySrNoThenDate);
-  }, [researchRecommendations, year, query]);
+  }, [researchRecommendations, year, query, from, to]);
+  const pager = usePagination(rows, `${year}|${query}|${from}|${to}`);
 
   // Next Sr. No within the financial year of the given date
   const nextSrNo = (dateKey) => {
@@ -312,7 +317,8 @@ export const ResearchRecommendationsBlock = () => {
         </form>
       )}
 
-      <div style={{ padding: '0 20px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+      <div style={{ padding: '0 20px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: '10px', flexWrap: 'wrap' }}>
+        <DateRangeFilter label="Date" id="rr-date" from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} />
         <div style={{ position: 'relative', flex: '1 1 260px', maxWidth: '360px' }}>
           <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
           <input type="search" className="form-control" aria-label="Search recommendations" value={query} onChange={e => setQuery(e.target.value)}
@@ -339,10 +345,11 @@ export const ResearchRecommendationsBlock = () => {
             {rows.length === 0 ? (
               <tr>
                 <td colSpan={COLUMNS.length + 2 + (canEdit ? 1 : 0)} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
-                  {query ? 'No recommendations match the search.' : `No recommendations recorded for ${year === 'all' ? 'any year' : `FY ${year}`} yet.`}
+                  {query || from || to ? 'No recommendations match the search or dates.' : `No recommendations recorded for ${year === 'all' ? 'any year' : `FY ${year}`} yet.`}
                 </td>
               </tr>
-            ) : rows.map((r, i) => {
+            ) : pager.pageItems.map((r, idx) => {
+              const i = pager.start + idx;
               const draft = drafts[r.id] || asDraft(r);
               return (
                 <tr key={r.id}>
@@ -375,6 +382,9 @@ export const ResearchRecommendationsBlock = () => {
             })}
           </tbody>
         </table>
+      </div>
+      <div style={{ padding: '0 20px 14px' }}>
+        <TablePager pager={pager} label="recommendations" />
       </div>
     </div>
   );

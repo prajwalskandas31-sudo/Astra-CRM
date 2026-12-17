@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useCRM, TELEGRAM_REVIEW_STATUS, isOldClientSale, OLD_CLIENT_STATUS } from '../context/CRMContext';
 import { useToast } from './ToastNotification';
 import { 
@@ -23,8 +23,52 @@ import { LiveLeegalityDispatchModal } from './LiveLeegalityDispatchModal';
 import { isRealLeegalityDispatch, getEKycLight, getSignatureTypes } from '../services/leegalityService';
 import { SaleSignatureTypeToggle } from './SaleSignatureTypeToggle';
 import { confirmAsync } from './ConfirmDialog';
+import { FilterBar, DateRangeFilter, SelectFilter, TablePager, usePagination, inDayRange } from './ListControls';
 
 const LIGHTS = ['red', 'yellow', 'green'];
+
+// Every status the e-KYC & E-Sign column can show, by client type (the pipeline's "Client Type" filter)
+const PIPELINE_STATUSES = [
+  { value: 'new', label: 'New Client · every status' },
+  { value: 'new:red', label: 'New Client · e-KYC not sent' },
+  { value: 'new:declined', label: 'New Client · client declined' },
+  { value: 'new:expired', label: 'New Client · invitation expired' },
+  { value: 'new:rejected', label: 'New Client · rejected by Super Admin' },
+  { value: 'new:yellow', label: 'New Client · awaiting client' },
+  { value: 'new:green', label: 'New Client · e-KYC completed' },
+  { value: 'old', label: 'Old Client · every status' },
+  { value: 'old:awaiting', label: 'Old Client · awaiting Telegram approval' },
+  { value: 'old:approved', label: 'Old Client · invoice emailed' },
+  { value: 'old:declined', label: 'Old Client · declined in Telegram' },
+];
+const STAGE_LIGHTS = [
+  { value: 'red', label: '🔴 Red · not sent / declined' },
+  { value: 'yellow', label: '🟡 Yellow · awaiting' },
+  { value: 'green', label: '🟢 Green · completed' },
+];
+
+/** The traffic light a pipeline row shows (an Old Client's Telegram approval maps onto the same three colours). */
+const pipelineLight = (s) => {
+  if (isOldClientSale(s)) {
+    if (s.status === OLD_CLIENT_STATUS.approved) return 'green';
+    if (s.status === OLD_CLIENT_STATUS.declined) return 'red';
+    return 'yellow';
+  }
+  return getEKycLight(s);
+};
+
+/** 'new:green', 'old:declined', ...: the row's client type and its status in the e-KYC & E-Sign column. */
+const pipelineStatus = (s) => {
+  if (isOldClientSale(s)) {
+    return `old:${s.status === OLD_CLIENT_STATUS.approved ? 'approved' : s.status === OLD_CLIENT_STATUS.declined ? 'declined' : 'awaiting'}`;
+  }
+  const light = getEKycLight(s);
+  if (light !== 'red') return `new:${light}`;
+  if (s.stage === 'Rejected' || s.status?.includes('Rejected by Super Admin')) return 'new:rejected';
+  if (s.eSignStatus === 'Rejected by Client') return 'new:declined';
+  if (s.eSignStatus === 'Invitation Expired') return 'new:expired';
+  return 'new:red';
+};
 
 // Red: not sent (click sends e-KYC & E-Sign). Yellow: sent, waiting on the client. Green: completed and moved to Paid.
 const EKycTrafficLight = ({ sale, canTrigger, isDispatching, onTrigger, onViewStatus }) => {
@@ -191,6 +235,32 @@ The client will no longer be able to sign it. The sale goes back to the pending 
     )
   );
   const processedSales = sales.filter(s => !inTelegramReview(s) && !pendingSales.some(p => p.id === s.id));
+
+  // Pipeline filters: date range, submitted by, traffic light, client type (with every e-KYC / E-Sign status)
+  const [pipeFrom, setPipeFrom] = useState('');
+  const [pipeTo, setPipeTo] = useState('');
+  const [pipeBy, setPipeBy] = useState('');
+  const [pipeLight, setPipeLight] = useState('');
+  const [pipeType, setPipeType] = useState('');
+  const pipeActive = !!(pipeFrom || pipeTo || pipeBy || pipeLight || pipeType);
+  const submitters = useMemo(
+    () => [...new Set(processedSales.map(s => s.employeeName).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sales]
+  );
+  const filteredPipeline = useMemo(() => processedSales.filter(s => {
+    if (!inDayRange(s.date, pipeFrom, pipeTo)) return false;
+    if (pipeBy && s.employeeName !== pipeBy) return false;
+    if (pipeLight && pipelineLight(s) !== pipeLight) return false;
+    if (pipeType) {
+      const status = pipelineStatus(s);
+      if (pipeType.includes(':') ? status !== pipeType : !status.startsWith(`${pipeType}:`)) return false;
+    }
+    return true;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [sales, pipeFrom, pipeTo, pipeBy, pipeLight, pipeType]);
+  const pipePager = usePagination(filteredPipeline, `${pipeFrom}|${pipeTo}|${pipeBy}|${pipeLight}|${pipeType}`);
+  const clearPipeFilters = () => { setPipeFrom(''); setPipeTo(''); setPipeBy(''); setPipeLight(''); setPipeType(''); };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -383,6 +453,15 @@ The client will no longer be able to sign it. The sale goes back to the pending 
           </h4>
         </div>
 
+        <div style={{ padding: '12px 20px 0' }}>
+          <FilterBar active={pipeActive} onClear={clearPipeFilters} shown={filteredPipeline.length} total={processedSales.length} noun="sales">
+            <DateRangeFilter label="Date" id="pipe-date" from={pipeFrom} to={pipeTo} onChange={(f, t) => { setPipeFrom(f); setPipeTo(t); }} />
+            <SelectFilter label="Submitted by" value={pipeBy} onChange={setPipeBy} options={submitters} allLabel="Everyone" />
+            <SelectFilter label="Current stage" value={pipeLight} onChange={setPipeLight} options={STAGE_LIGHTS} allLabel="All lights" />
+            <SelectFilter label="Client type" value={pipeType} onChange={setPipeType} options={PIPELINE_STATUSES} allLabel="Old & New" />
+          </FilterBar>
+        </div>
+
         <div className="table-responsive">
           <table className="crm-table">
             <thead>
@@ -397,14 +476,14 @@ The client will no longer be able to sign it. The sale goes back to the pending 
               </tr>
             </thead>
             <tbody>
-              {processedSales.length === 0 ? (
+              {filteredPipeline.length === 0 ? (
                 <tr>
                   <td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
-                    No finalized sales yet.
+                    {processedSales.length === 0 ? 'No finalized sales yet.' : 'No sales match these filters.'}
                   </td>
                 </tr>
               ) : (
-                processedSales.map(s => {
+                pipePager.pageItems.map(s => {
                   return (
                     <tr key={s.id}>
                       <td>{s.date}</td>
@@ -456,6 +535,9 @@ The client will no longer be able to sign it. The sale goes back to the pending 
               )}
             </tbody>
           </table>
+        </div>
+        <div style={{ padding: '0 20px 14px' }}>
+          <TablePager pager={pipePager} label="sales" />
         </div>
       </div>
 

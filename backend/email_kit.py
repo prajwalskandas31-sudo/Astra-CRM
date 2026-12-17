@@ -598,6 +598,42 @@ def send_log(current_user: dict = Depends(read_roles)):
     return list(reversed(store.get_value(LOG, []) or []))[:100]
 
 
+def kit_statuses() -> dict:
+    """{saleId: {"status", "at", "by", "to", "detail"}} for every client a Welcome Kit was sent or attempted for.
+    delivered: the last attempt went out and no bounce for that address came back after it;
+    undelivered: the last attempt failed, or the mail server returned it as undeliverable.
+    A client missing here has no Welcome Kit generated yet."""
+    try:
+        from backend import email_failures
+    except ImportError:
+        import email_failures
+    out = {}
+    for e in store.get_value(LOG, []) or []:
+        sid = e.get("saleId")
+        if sid and e.get("sentAt", "") >= out.get(sid, {}).get("at", ""):
+            out[sid] = {"status": "delivered", "at": e.get("sentAt") or "", "by": e.get("sentBy") or "",
+                        "to": (e.get("to") or "").lower(), "detail": "Sent"}
+    for f in store.get_value(FAILURES, []) or []:
+        sid = f.get("saleId")
+        if sid and f.get("source") == "Welcome Kit" and f.get("at", "") > out.get(sid, {}).get("at", ""):
+            out[sid] = {"status": "undelivered", "at": f.get("at") or "", "by": f.get("attemptedBy") or "",
+                        "to": (f.get("to") or "").lower(), "detail": f.get("error") or "Not sent"}
+    bounces = [b for b in (store.get_value(email_failures.BOUNCES, {}) or {}).values() if b.get("action") != "delayed"]
+    for row in out.values():
+        if row["status"] != "delivered" or not row["to"]:
+            continue
+        bounce = next((b for b in bounces if (b.get("to") or "").lower() == row["to"] and (b.get("at") or "") > row["at"]), None)
+        if bounce:
+            row.update(status="undelivered", detail=bounce.get("diagnostic") or "Returned as undeliverable")
+    return out
+
+
+@router.get("/welcome-kit/status")
+def kit_status(current_user: dict = Depends(kit_senders)):
+    """The Send Welcome Kit block's Delivered / Undelivered / Not generated filter."""
+    return kit_statuses()
+
+
 class TestEmail(BaseModel):
     to: Optional[str] = None
 
