@@ -4310,35 +4310,48 @@ const GETTER_DEPS = {
 };
 const isUnlistedGetter = (key) => /^(get|has|is|can|check)[A-Z]/.test(key);
 
+// Made outside the provider's render on purpose. A function created inside a render keeps that render's whole
+// scope alive, including `prev` (the previous values, with that render's leads), whose wrappers kept the render
+// before, and so on: every lead list since sign-in stayed in memory, about 1 MB more per sync with 150,000 leads,
+// until the tab ran out of memory after some hours. This wrapper holds only the store and its key.
+const stableWrapper = (store, key) => (...args) => store.latest[key](...args);
+
+const depsChanged = (deps, prev, values) => {
+  for (const d of deps) if (!Object.is(prev[d], values[d])) return true;
+  return false;
+};
+
 function useCRMStore(values) {
   const ref = useRef(null);
   if (!ref.current) ref.current = { value: {}, latest: {}, stable: {}, listeners: new Set() };
   const store = ref.current;
   const prev = store.value;
   const value = {};
-  const wrapper = (key) => (...args) => store.latest[key](...args);
-  Object.keys(values).forEach((key) => {
+  // A plain loop, not callbacks: no function created here may capture `prev` (see stableWrapper)
+  for (const key of Object.keys(values)) {
     const v = values[key];
     if (typeof v !== 'function') {
       value[key] = v;
-      return;
+      continue;
     }
     const deps = GETTER_DEPS[key];
     if (!deps && isUnlistedGetter(key)) {
       value[key] = v;
-      return;
+      continue;
     }
     store.latest[key] = v;
-    if (!store.stable[key] || (deps && deps.some(d => !Object.is(prev[d], values[d])))) {
-      store.stable[key] = wrapper(key);
+    if (!store.stable[key] || (deps && depsChanged(deps, prev, values))) {
+      store.stable[key] = stableWrapper(store, key);
     }
     value[key] = store.stable[key];
-  });
+  }
   store.value = value;
   // After the provider commits, wake the components whose values changed (before the browser paints)
-  useLayoutEffect(() => { store.listeners.forEach(listener => listener(value)); });
+  useLayoutEffect(() => { notifyListeners(store, value); });
   return store;
 }
+
+const notifyListeners = (store, value) => { store.listeners.forEach(listener => listener(value)); };
 
 export const useCRM = () => {
   const store = useContext(CRMContext);
