@@ -59,6 +59,9 @@ def parse_call_text(text: str) -> dict:
     if not symbol:
         symbol = re.search(r"\b([A-Z][A-Z0-9&\-]{2,})\b(?=\s+\d{2,6}\s*(?:CE|PE)\b)", t)
     entry = re.search(r"\b(?:ABOVE|BELOW|AT|NEAR|AROUND|ENTRY|CMP|RANGE|@)\s*:?\s*-?\s*" + _NUM, t) or re.search(r"@\s*" + _NUM, t)
+    if not entry:
+        # "NIFTY 25900 CE BUY 40 SL 10 TGT 111": the price right after BUY / SELL (not a strike, lot or quantity)
+        entry = re.search(r"\b(?:BUY|SELL)\s*[:\-]?\s*" + _NUM + r"\b(?!\s*(?:CE|PE|CALL|PUT|LOTS?|QTY|SHARES?)\b)", t)
     targets = re.search(r"\b(?:TGT|TGTS|TARGETS?|TG|TP|TRGT)\b\s*:?\s*-?\s*(\d+(?:\.\d+)?(?:\s*[/&-]\s*\d+(?:\.\d+)?)*)", t)
     sl = re.search(r"\b(?:SL|S/L|STOP\s*LOSS|STOPLOSS)\b\s*:?\s*-?\s*" + _NUM, t)
     future = bool(re.search(r"\bFUT(?:URES?)?\b", t))
@@ -225,6 +228,20 @@ def capture_all() -> dict:
             if (record and record.get("autoFilled") and report.get("status") == "Ready" and report.get("details")
                     and record.get("reportId") != report["id"] and broadcast_id in by_id):
                 store.put(COLLECTION, record["id"], {**record, **details_for(by_id[broadcast_id], report)})
+                refreshed += 1
+        # Lines nobody edited and still read from the call text alone: read again, so a better reading of the text
+        # (17 Dec 2026: "BUY 40" was not taken as the Buy Rate) reaches the lines captured before it
+        ready = {b for b, r in reports.items() if r.get("status") == "Ready" and r.get("details")}
+        for record in records.values():
+            broadcast_id = record.get("broadcastId")
+            if not record.get("autoFilled") or not broadcast_id or broadcast_id in ready:
+                continue
+            call = store.get(broadcasts.BROADCASTS, broadcast_id)
+            if not call:
+                continue
+            fields = details_for(call, None)
+            if any(record.get(k) != v for k, v in fields.items() if k in ("buyRate", "sellRate", "sl", "strikePrice")):
+                store.put(COLLECTION, record["id"], {**record, **fields})
                 refreshed += 1
     return {"added": len(calls), "refreshed": refreshed, "telegramCalls": len(captured)}
 

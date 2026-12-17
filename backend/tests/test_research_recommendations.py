@@ -31,6 +31,29 @@ def test_parse_call_text():
     q = parse_call_text("Sell RELIANCE above 2450 target 2400 stop loss 2480 intraday")
     assert (q["side"], q["symbol"], q["instrument"], q["entry"], q["targets"], q["stopLoss"], q["period"]) == \
         ("sell", "RELIANCE", "equity", "2450", ["2400"], "2480", "Intraday")
+    # The price right after BUY / SELL (the way the desk posts on Telegram, 17 Dec 2026)
+    r = parse_call_text("NIFTY 25900 CE BUY 40 SL 10 TGT 111")
+    assert (r["side"], r["symbol"], r["strike"], r["entry"], r["targets"], r["stopLoss"]) == \
+        ("buy", "NIFTY", "25900", "40", ["111"], "10")
+    # ...but never a strike, lot count or quantity
+    assert parse_call_text("BUY 25900 CE SL 10 TGT 111")["entry"] == ""
+    assert parse_call_text("BUY 2 LOTS NIFTY 25900 CE")["entry"] == ""
+
+
+def test_lines_read_from_the_text_are_read_again_when_the_reading_improves(crm, bc):
+    rr = _clean(crm)
+    set_paid(bc, [client("a", "9876500001")])
+    authorize(bc)
+    message(bc, text="NIFTY 25900 CE BUY 40 SL 10 TGT 111")
+    row = crm.store.all(COLLECTION)[0]
+    assert (row["buyRate"], row["sellRate"], row["sl"]) == ("40", "111", "10")
+    # A line captured before the fix (Buy Rate empty) is filled by the next capture; an edited line is left alone
+    crm.store.put(COLLECTION, row["id"], {**row, "buyRate": ""})
+    assert rr.capture_all()["refreshed"] == 1
+    assert crm.store.get(COLLECTION, row["id"])["buyRate"] == "40"
+    _push(crm, upserts=[{**crm.store.get(COLLECTION, row["id"]), "buyRate": "45"}])
+    assert rr.capture_all()["refreshed"] == 0
+    assert crm.store.get(COLLECTION, row["id"])["buyRate"] == "45"
 
 
 def test_every_telegram_call_is_captured_once_like_the_reco_register(crm, bc):
