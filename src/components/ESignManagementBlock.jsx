@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { FilterBar, DateRangeFilter, SelectFilter, TablePager, usePagination, inDayRange } from './ListControls';
 import { useCRM } from '../context/CRMContext';
 import { useToast } from './ToastNotification';
 import { HarshalParmarESign } from './HarshalParmarESign';
@@ -76,8 +77,23 @@ export const ESignManagementBlock = () => {
     return () => window.removeEventListener('astra:digital_signature_updated', handleSigUpdate);
   }, []);
 
+  // Registry filters: execution date range, service, tenure (plus the search box)
+  const [regFrom, setRegFrom] = useState('');
+  const [regTo, setRegTo] = useState('');
+  const [regService, setRegService] = useState('');
+  const [regTenure, setRegTenure] = useState('');
+  const regActive = !!(regFrom || regTo || regService || regTenure);
+  const registryDay = (r) => r.date1 || r.confirmedAt || r.executedAt || r.createdAt;
+  const sortedUnique = (values) => [...new Set(values.map(v => String(v || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const registryServices = useMemo(() => sortedUnique(eSignRecords.map(r => r.serviceName)), [eSignRecords]);
+  const registryTenures = useMemo(() => sortedUnique(eSignRecords.map(r => r.serviceTenure)), [eSignRecords]);
+  const clearRegFilters = () => { setRegFrom(''); setRegTo(''); setRegService(''); setRegTenure(''); };
+
   // Filter records
   const filteredRecords = eSignRecords.filter(r => {
+    if (!inDayRange(registryDay(r), regFrom, regTo)) return false;
+    if (regService && String(r.serviceName || '').trim() !== regService) return false;
+    if (regTenure && String(r.serviceTenure || '').trim() !== regTenure) return false;
     const q = searchTerm.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -87,6 +103,7 @@ export const ESignManagementBlock = () => {
       (r.panNumber && r.panNumber.toLowerCase().includes(q))
     );
   });
+  const regPager = usePagination(filteredRecords, `${regFrom}|${regTo}|${regService}|${regTenure}|${searchTerm}`);
 
   // Pending sales ready for or awaiting e-sign
   const pendingESignSales = sales.filter(s =>
@@ -566,8 +583,22 @@ export const ESignManagementBlock = () => {
           </div>
         )}
 
+        {eSignRecords.length > 0 && (
+          <div style={{ padding: '14px 20px 0' }}>
+            <FilterBar active={regActive} onClear={clearRegFilters} shown={filteredRecords.length} total={eSignRecords.length} noun="documents">
+              <DateRangeFilter label="Execution date" id="reg-date" from={regFrom} to={regTo} onChange={(f, t) => { setRegFrom(f); setRegTo(t); }} />
+              <SelectFilter label="Service" value={regService} onChange={setRegService} options={registryServices} allLabel="All services" />
+              <SelectFilter label="Tenure" value={regTenure} onChange={setRegTenure} options={registryTenures} allLabel="Any tenure" />
+            </FilterBar>
+          </div>
+        )}
+
         {/* Table Content */}
-        {filteredRecords.length === 0 ? (
+        {filteredRecords.length === 0 && eSignRecords.length > 0 ? (
+          <div style={{ padding: '40px 24px', textAlign: 'center', color: 'var(--text-muted, #94a3b8)', fontSize: '0.86rem' }}>
+            No documents match these filters.
+          </div>
+        ) : filteredRecords.length === 0 ? (
           <div style={{ padding: '48px 24px', textAlign: 'center' }}>
             <div style={{
               width: '56px',
@@ -606,7 +637,7 @@ export const ESignManagementBlock = () => {
                 </tr>
               </thead>
               <tbody>
-                {filteredRecords.map(rec => (
+                {regPager.pageItems.map(rec => (
                   <tr key={rec.id}>
                     <td>
                       <div style={{ fontWeight: 600, color: 'var(--text-primary, #ffffff)' }}>
@@ -753,6 +784,9 @@ export const ESignManagementBlock = () => {
                 ))}
               </tbody>
             </table>
+            <div style={{ padding: '0 20px 14px' }}>
+              <TablePager pager={regPager} label="documents" />
+            </div>
           </div>
         )}
       </div>

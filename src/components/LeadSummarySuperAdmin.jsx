@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { confirmAsync } from './ConfirmDialog';
 import { isUnassignedLead } from '../lib/teamScope';
+import { usePagination, TablePager } from './ListControls';
 import { buildLeadIndex, unassignedCountFor, assignedCountFor, batchLeads, LARGE_BATCH, ADMIN_TARGET_ROLES } from '../lib/leadIndex';
 
 /** The bulk-upload file a lead came from ('' for leads added one by one without a file). */
@@ -370,6 +371,8 @@ export const LeadSummarySuperAdmin = () => {
       return (inst.leadIds || []).some(id => fileLeadIds.has(id));
     });
   }, [assignmentInstances, leads, selectedFileFilter]);
+  // Hundreds of files: one page at a time (newest first, as listed)
+  const instancePager = usePagination(visibleInstances, selectedFileFilter);
 
   // The chosen file's unassigned leads come from the server a page at a time; its assigned leads are this
   // browser's. The table lists the assigned ones first, then the unassigned ones.
@@ -1313,7 +1316,7 @@ export const LeadSummarySuperAdmin = () => {
               </tr>
             </thead>
             <tbody>
-              {visibleInstances.map(inst => {
+              {instancePager.pageItems.map(inst => {
                 const instLeads = batchLeads(leadIndex, inst);
                 const total = instLeads.length;
                 const dialed = instLeads.filter(l => l.disposition && l.disposition !== 'New Lead').length;
@@ -1477,6 +1480,7 @@ export const LeadSummarySuperAdmin = () => {
             </tbody>
           </table>
         </div>
+        <TablePager pager={instancePager} label="files" />
 
       </div>
 
