@@ -15,6 +15,10 @@ import { API_BASE_URL } from './backendConfig';
 const POLL_MS = 5000;
 const HIDDEN_POLL_MS = 30000;
 const FULL_RESYNC_MS = 10 * 60 * 1000;
+// The safety re-download reads every record again (a second of frozen screen with 120,000 leads), so it waits
+// until the tab is in the background or the user has stopped touching it; after FULL_RESYNC_MAX_MS it runs anyway
+const IDLE_MS = 60 * 1000;
+const FULL_RESYNC_MAX_MS = 60 * 60 * 1000;
 const PUSH_DEBOUNCE_MS = 600;
 const RENDER_WAIT_MS = 10000;         // longest a push waits for the screens to take in a pull
 const MASS_DELETE_MIN = 200;          // deleting more than this many records of one list
@@ -182,10 +186,38 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
           return;
         }
         baseline.clear();
+        if (spec.kind !== 'map') {
+          // Lists (leads: 120,000+ for an Admin): keep every record that equals the server's copy as the SAME
+          // object, and leave the state alone when nothing differs. Swapping in a fresh copy of every lead froze
+          // the screen for about a second and held two full copies in memory (17 Dec 2026).
+          const prevList = Array.isArray(spec.value) ? spec.value : [];
+          const localById = new Map();
+          for (const item of prevList) {
+            if (item && typeof item === 'object' && typeof item.id === 'string' && item.id) localById.set(item.id, item);
+          }
+          // Same count, unique ids, and every server record equal to a local one = the same set (the order the server
+          // lists them in does not matter to the screens)
+          let changed = serverDocs.length !== prevList.length || localById.size !== prevList.length;
+          const next = serverDocs.map(d => {
+            const json = toJson(d);
+            baseline.set(d.id, json);
+            const mine = localById.get(d.id);
+            if (mine && toJson(mine) === json) {
+              confirmedSame.add(mine);
+              return mine;
+            }
+            changed = true;
+            return d;
+          });
+          if (!changed) return;  // nothing differs: the screens keep their data and do not re-render
+          markUnrendered();
+          spec.setValue(next);
+          return;
+        }
         serverDocs.forEach(d => baseline.set(d.id, toJson(d)));
         const value = fromDocs(spec, serverDocs);
         markUnrendered();
-        spec.setValue(spec.kind === 'map' && spec.defaults ? { ...spec.defaults, ...value } : value);
+        spec.setValue(spec.defaults ? { ...spec.defaults, ...value } : value);
         return;
       }
 
@@ -392,6 +424,15 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
     if (controlRef) controlRef.current = { pullNow: () => pull(false) };
     pull(true);
     let lastFull = Date.now();
+    let lastInput = Date.now();
+    const onInput = () => { lastInput = Date.now(); };
+    const inputEvents = ['pointerdown', 'keydown', 'wheel', 'touchstart', 'mousemove'];
+    inputEvents.forEach(e => window.addEventListener(e, onInput, { passive: true, capture: true }));
+    const fullResyncDue = () => {
+      const since = Date.now() - lastFull;
+      if (since <= FULL_RESYNC_MS) return false;
+      return document.hidden || Date.now() - lastInput > IDLE_MS || since > FULL_RESYNC_MAX_MS;
+    };
     let timer;
     const tick = async () => {
       updateProblem();
@@ -401,7 +442,7 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
         await pull(true);
       } else if (state.current.ready) {
         await push();
-        if (Date.now() - lastFull > FULL_RESYNC_MS) { lastFull = Date.now(); await pull(true); }
+        if (fullResyncDue()) { lastFull = Date.now(); await pull(true); }
         else await pull(false);
       } else {
         await pull(true);
@@ -417,6 +458,7 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
       clearTimeout(timer);
       clearTimeout(pushTimer.current);
       document.removeEventListener('visibilitychange', onVisible);
+      inputEvents.forEach(e => window.removeEventListener(e, onInput, { capture: true }));
     };
   }, [enabled, token, namesKey]);
 
