@@ -1130,6 +1130,63 @@ def assign_leads_by_language_endpoint(req: LanguageLeadAssignRequest, current_us
         "leadIds": inst["leadIds"],
     }
 
+class UnassignedAssignRequest(BaseModel):
+    leadIds: List[str] = Field(..., min_length=1, max_length=5000)
+    targetUserId: str = Field(..., min_length=1, max_length=100)
+
+
+@app.post("/api/leads/unassigned/assign")
+def assign_unassigned_leads(req: UnassignedAssignRequest,
+                            current_user: dict = Depends(require_feature("unassigned-leads", ("Super Admin",)))):
+    """Give the picked unassigned leads (Leads > Unassigned Leads) to one user.
+
+    Runs under the same lock as Assign Leads by Language, and each lead is checked to still be unassigned inside
+    it, so a lead another admin assigned a moment ago is skipped, never taken from its new owner. One assignment
+    file is recorded per source file, so Lead Summary keeps tracking each upload."""
+    target_user = _user(req.targetUserId)
+    if not target_user or is_dev_owner(target_user):
+        raise HTTPException(status_code=404, detail="That user was not found. Refresh the page and pick the user again.")
+    if (target_user.get("status") or "Active") != "Active":
+        raise HTTPException(status_code=400, detail=f"{target_user['name']} is not active, so leads cannot be assigned to them.")
+    ids = list(dict.fromkeys(i for i in req.leadIds if i))
+    today_str = datetime.utcnow().strftime("%Y-%m-%d")
+    note = f"Assigned to {target_user['name']} ({target_user['role']}) by {current_user['name']} from Unassigned Leads."
+    with store.named_lock(_ALLOCATE_LOCK_KEY):
+        found = store.get_many("leads", ids)
+        chosen = [found[i] for i in ids if i in found and _is_unassigned_lead(found[i])]
+        by_file: dict = {}
+        for lead in chosen:
+            lead["assignedToId"] = lead["assigned_user_id"] = target_user["id"]
+            lead["assignedToName"] = target_user["name"]
+            lead["assignedToEmail"] = target_user.get("email") or ""
+            lead["assignedToRole"] = target_user.get("role") or "Executive"
+            lead["isUnassigned"] = False
+            lead["assignedDate"] = today_str
+            lead["disposition"] = lead.get("disposition") or "New Lead"
+            lead.setdefault("history", []).append({"date": today_str, "text": note})
+            name = lead.get("sourceFileName") or lead.get("sourceFile") or lead.get("batchName") or "Unknown file"
+            by_file.setdefault(name, []).append(lead)
+        instances = []
+        for name, group in by_file.items():
+            langs = sorted({(l.get("language") or "").strip() for l in group if (l.get("language") or "").strip()})
+            instances.append({
+                "id": f"inst-{uuid.uuid4().hex[:12]}",
+                "sourceFileName": name, "sourceFile": name, "batchName": name, "fileName": name,
+                "language": langs[0] if len(langs) == 1 else ("Mixed" if langs else ""), "quantity": len(group),
+                "assignedToId": target_user["id"], "assigned_user_id": target_user["id"],
+                "assignedToName": target_user["name"], "role": target_user["role"],
+                "date": today_str, "leadIds": [l["id"] for l in group],
+                "createdByUserId": current_user["id"], "via": "unassigned-leads",
+            })
+        if chosen:
+            with store.transaction():   # the leads and their assignment files change together or not at all
+                store.put_many("leads", chosen)
+                for inst in instances:
+                    store.put("assignmentInstances", inst["id"], inst)
+    skipped = len(ids) - len(chosen)
+    return {"assigned": len(chosen), "skipped": skipped, "targetUser": target_user["name"],
+            "files": len(instances), "leadIds": [l["id"] for l in chosen]}
+
 # Sale Approval Workflow Routes
 @app.get("/api/sales")
 def get_sales(current_user: dict = Depends(get_current_user)):

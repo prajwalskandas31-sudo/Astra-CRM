@@ -143,6 +143,73 @@ def pool_file_leads(file: str = Query(..., min_length=1, max_length=300), start:
     return {"items": items, "total": total}
 
 
+# ==========================================
+# Unassigned Leads sub-block (Leads > Unassigned Leads)
+# ==========================================
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+UNASSIGNED_PAGE_SIZES = (50, 100, 150)
+
+
+def _unassigned_viewer(current_user: dict = Depends(get_current_user)) -> dict:
+    """The Unassigned Leads block: the Super Admin, or anyone the Super Admin granted it in Feature Access."""
+    if not has_feature(current_user, "unassigned-leads", ("Super Admin",)):
+        raise HTTPException(status_code=403, detail="Unassigned Leads is not enabled for your account. Ask the Super Admin to grant it in Feature Access.")
+    return current_user
+
+
+def _day_or_400(value: str, label: str) -> str:
+    value = (value or "").strip()
+    if value and not _DAY.match(value):
+        raise HTTPException(status_code=400, detail=f"{label} must be a date (YYYY-MM-DD).")
+    return value
+
+
+def _unassigned_values(file: str, start: str, end: str) -> list:
+    """The ("pool-upload", "day|file") key values for one file (or every file when empty) within upload days start..end."""
+    out = []
+    for value in store.key_counts("leads", "pool-upload"):
+        day, _, name = value.partition("|")
+        if file and name != file:
+            continue
+        if (start or end) and (not day or (start and day < start) or (end and day > end)):
+            continue
+        out.append(value)
+    return out
+
+
+@router.get("/api/leads/unassigned")
+def unassigned_leads(file: str = Query("", max_length=300), start: str = Query("", max_length=10),
+                     end: str = Query("", max_length=10), q: str = Query("", max_length=100),
+                     offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=PAGE_MAX),
+                     idsOnly: bool = Query(False), current_user: dict = Depends(_unassigned_viewer)):
+    """Unassigned leads, filtered by uploaded file and upload day (From / To), one page at a time (oldest first).
+    `files` lists every uploaded file still holding unassigned leads, with its count and upload days, for the
+    file filter and the file overview. idsOnly=true returns every matching id instead (for "Select all")."""
+    start, end = _day_or_400(start, "From Date"), _day_or_400(end, "To Date")
+    if start and end and start > end:
+        raise HTTPException(status_code=400, detail="From Date must be on or before To Date.")
+    values = _unassigned_values(file.strip(), start, end)
+    text = _SEARCH_SAFE.sub("", q.strip())
+    if idsOnly:
+        ids, total = store.page_by_keys("leads", "pool-upload", values, text=text, limit=None, ids_only=True)
+        return {"ids": ids, "total": total}
+    items, total = store.page_by_keys("leads", "pool-upload", values, text=text, offset=offset, limit=limit)
+    by_file: dict = {}
+    for value, n in store.key_counts("leads", "pool-upload").items():
+        day, _, name = value.partition("|")
+        entry = by_file.setdefault(name, {"name": name, "count": 0, "firstDay": day, "lastDay": day})
+        entry["count"] += n
+        if day and (not entry["firstDay"] or day < entry["firstDay"]):
+            entry["firstDay"] = day
+        if day and day > (entry["lastDay"] or ""):
+            entry["lastDay"] = day
+    files = sorted(by_file.values(), key=lambda f: (f["lastDay"] or "", f["name"]), reverse=True)
+    keep = ("id", "contactPerson", "clientName", "phone", "language", "sourceFileName", "sourceFile", "batchName",
+            "uploadedAt", "disposition")
+    return {"items": [{k: d.get(k) for k in keep} for d in items], "total": total, "files": files,
+            "poolTotal": sum(f["count"] for f in files)}
+
+
 @router.get("/api/leads/phone-exists")
 def phone_exists(phone: str = Query(..., max_length=40), current_user: dict = Depends(get_current_user)):
     """Whether a number is already a lead or a Master Data record (the Single Upload duplicate check)."""

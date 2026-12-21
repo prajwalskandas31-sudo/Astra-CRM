@@ -371,3 +371,122 @@
   .lc-field, .lc-field-date { flex: 1 1 100%; min-width: 0; }
   .lc-pager { justify-content: center; }
 }
+
+/* ===== Leads > Unassigned Leads (UnassignedLeadsBlock.jsx) ===== */
+.ul-block { overflow: visible; }
+.ul-head { border-bottom: 1px solid var(--border-color); padding-bottom: 14px; flex-wrap: wrap; gap: 12px; }
+.ul-head h3 { display: flex; align-items: center; gap: 8px; margin: 0; }
+.ul-head p { margin: 4px 0 0; font-size: 0.8rem; color: var(--text-muted); }
+.ul-head-side { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ul-stat {
+  font-size: 0.76rem; color: var(--text-muted); padding: 5px 11px; border-radius: var(--radius-full);
+  background: var(--accent-soft); white-space: nowrap;
+}
+.ul-stat strong { color: var(--accent-primary); font-variant-numeric: tabular-nums; }
+.ul-icon-btn { display: inline-flex; align-items: center; justify-content: center; padding: 7px 9px; }
+.ul-spin { animation: ul-spin 0.9s linear infinite; }
+@keyframes ul-spin { to { transform: rotate(360deg); } }
+
+.ul-section { padding: 14px 20px 0; }
+.ul-section.is-loading { opacity: 0.6; }
+.ul-section .lc-bar { margin-bottom: 0; }
+.ul-search { flex: 1 1 220px; }
+.ul-search input {
+  padding: 8px 10px; font-size: 0.84rem; border-radius: var(--radius-md); border: 1px solid var(--border-color);
+  background: var(--bg-card, var(--bg-input)); color: var(--text-primary);
+}
+.ul-search input:focus { border-color: var(--accent); outline: none; }
+
+.ul-files {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px;
+  padding: 14px 20px 0; max-height: 196px; overflow-y: auto;
+}
+.ul-file {
+  display: flex; align-items: center; gap: 9px; padding: 9px 11px; text-align: left; cursor: pointer; min-width: 0;
+  border-radius: var(--radius-md); border: 1px solid var(--border-color); background: var(--bg-surface, var(--bg-input));
+  color: var(--text-secondary); transition: border-color 0.15s, background 0.15s;
+}
+.ul-file:hover { border-color: var(--accent); }
+.ul-file.is-on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-primary); box-shadow: inset 3px 0 0 var(--accent); }
+.ul-file svg { flex-shrink: 0; }
+.ul-file-text { display: flex; flex-direction: column; min-width: 0; }
+.ul-file-text strong { font-size: 0.8rem; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ul-file-text small { font-size: 0.7rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+.ul-assign {
+  margin: 14px 20px 0; padding: 12px 14px; border-radius: var(--radius-md);
+  border: 1px solid var(--accent-border, var(--border-color)); background: var(--bg-surface, var(--bg-input));
+  display: flex; flex-direction: column; gap: 10px;
+  position: relative; z-index: 5;   /* the person list opens over the banner and table below (they animate in their own layers) */
+}
+.ul-assign-title { display: flex; align-items: center; gap: 7px; font-size: 0.84rem; font-weight: 600; color: var(--text-primary); flex-wrap: wrap; }
+.ul-assign-title strong { color: var(--accent-primary); }
+.ul-assign-title .lc-bar-clear { margin-left: auto; }
+.ul-assign-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; }
+.ul-assign-row .lc-field { flex: 1 1 160px; }
+.ul-assign-go { align-items: flex-end; }
+.ul-assign-btn { display: inline-flex; align-items: center; gap: 7px; padding: 9px 16px; white-space: nowrap; }
+.ul-assign-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.ul-picker { position: relative; display: flex; flex-direction: column; gap: 4px; flex: 1 1 320px; min-width: 240px; }
+.ul-picker-input, .ul-picker-chosen {
+  display: flex; align-items: center; gap: 8px; padding: 0 10px; min-height: 38px; border-radius: var(--radius-md);
+  border: 1px solid var(--border-color); background: var(--bg-card, var(--bg-input)); color: var(--text-muted);
+}
+.ul-picker-input:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-glow, rgba(99, 102, 241, 0.35)); }
+/* The glow goes on the frame, not on the bare text box inside it (the theme's input:focus rule would draw a second ring) */
+.app-container .ul-picker .ul-picker-input input,
+.app-container .ul-picker .ul-picker-input input:focus { border: 0 !important; box-shadow: none !important; outline: none !important; background: transparent !important; }
+.ul-picker-input input {
+  flex: 1; border: 0 !important; outline: none; box-shadow: none !important; background: transparent !important;
+  color: var(--text-primary); font-size: 0.85rem; padding: 8px 0 !important; min-width: 0; height: auto;
+}
+.ul-picker-chosen { cursor: pointer; text-align: left; border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.ul-picker-clear { margin-left: auto; flex-shrink: 0; color: var(--text-muted); }
+.ul-picker-clear:hover { color: var(--status-danger, #ef4444); }
+.ul-picker-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.ul-picker-text strong { font-size: 0.84rem; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ul-picker-text small { font-size: 0.7rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ul-avatar {
+  flex-shrink: 0; width: 26px; height: 26px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 0.74rem; font-weight: 700; background: var(--accent-soft); color: var(--accent-primary);
+}
+.ul-picker-list {
+  position: absolute; top: 100%; left: 0; right: 0; z-index: 40; margin: 4px 0 0; padding: 4px; list-style: none;
+  max-height: 300px; overflow-y: auto; border-radius: var(--radius-md); border: 1px solid var(--border-color);
+  background: var(--bg-app, #0b0c12); box-shadow: var(--shadow-lg);
+}
+.ul-picker-list li { display: flex; align-items: center; gap: 9px; padding: 7px 9px; border-radius: var(--radius-sm, 6px); cursor: pointer; }
+.ul-picker-list li.is-active { background: var(--bg-table-row-hover, var(--accent-soft)); }
+.ul-picker-list li.is-chosen strong { color: var(--accent-primary); }
+.ul-picker-list .ul-picker-empty { cursor: default; font-size: 0.78rem; color: var(--text-muted); }
+
+.ul-banner {
+  margin: 12px 20px 0; padding: 8px 12px; font-size: 0.8rem; color: var(--text-secondary); border-radius: var(--radius-md);
+  background: var(--accent-soft); border: 1px solid var(--accent-border, transparent);
+}
+.ul-banner strong { color: var(--accent-primary); }
+.ul-link { border: 0; background: none; padding: 0; color: var(--accent-primary); font-weight: 600; cursor: pointer; text-decoration: underline; font-size: inherit; }
+.ul-link:disabled { opacity: 0.6; cursor: default; }
+.ul-error { margin: 12px 20px 0; font-size: 0.8rem; color: var(--status-danger, #ef4444); }
+
+.ul-table-wrap { margin-top: 12px; }
+.ul-table tbody tr { cursor: pointer; }
+.ul-table tbody tr.is-picked { background: var(--accent-soft); }
+.ul-table th.ul-check, .ul-table td.ul-check { width: 38px; text-align: center; }
+.ul-table th.ul-check button { border: 0; background: none; color: inherit; cursor: pointer; display: inline-flex; padding: 2px; }
+.ul-table th.ul-check button:disabled { opacity: 0.4; cursor: default; }
+.ul-table td.ul-check input { width: 15px; height: 15px; cursor: pointer; accent-color: var(--accent); }
+.ul-num { color: var(--text-muted); font-variant-numeric: tabular-nums; width: 56px; }
+.ul-mono { font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
+.ul-nowrap { white-space: nowrap; }
+.ul-file-cell { max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); }
+.ul-tag { font-size: 0.72rem; font-weight: 600; padding: 2px 8px; border-radius: var(--radius-full); background: var(--accent-soft); color: var(--accent-primary); }
+.ul-empty { text-align: center; padding: 28px 12px !important; color: var(--text-muted); }
+.ul-empty svg { vertical-align: middle; margin-right: 6px; }
+.ul-block > .ul-section:last-child { padding-bottom: 14px; }
+@media (max-width: 640px) {
+  .ul-section, .ul-files { padding-left: 12px; padding-right: 12px; }
+  .ul-assign, .ul-banner, .ul-error { margin-left: 12px; margin-right: 12px; }
+  .ul-assign-btn { flex: 1 1 100%; justify-content: center; }
+}

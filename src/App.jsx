@@ -56,6 +56,7 @@ const DispositionsManager = lazyNamed(() => import('./components/DispositionsMan
 const LeadUploadModule = lazyNamed(() => import('./components/LeadUploadModule'), 'LeadUploadModule');
 const AuditLogs = lazyNamed(() => import('./components/AuditLogs'), 'AuditLogs');
 const LeadSummarySuperAdmin = lazyNamed(() => import('./components/LeadSummarySuperAdmin'), 'LeadSummarySuperAdmin');
+const UnassignedLeadsBlock = lazyNamed(() => import('./components/UnassignedLeadsBlock'), 'UnassignedLeadsBlock');
 const TeamMonitoring = lazyNamed(() => import('./components/TeamMonitoring'), 'TeamMonitoring');
 const TeamPerformanceBlock = lazyNamed(() => import('./components/TeamPerformanceBlock'), 'TeamPerformanceBlock');
 const AttendanceBlock = lazyNamed(() => import('./components/TeamPerformanceBlock'), 'AttendanceBlock');
@@ -290,6 +291,8 @@ const AppContent = () => {
         return <LeadUploadModule />;
       case 'lead-summary':
         return <LeadSummarySuperAdmin />;
+      case 'unassigned-leads':
+        return <UnassignedLeadsBlock />;
       case 'team-monitoring':
         return <TeamMonitoring />;
       case 'team-performance':
