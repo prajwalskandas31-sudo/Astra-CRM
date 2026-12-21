@@ -73,3 +73,50 @@ def test_only_the_super_admin_manages_ip_guard(crm):
     tok = crm.token(EXEC)
     assert crm.client.get("/api/ip-guard", headers=bearer(tok)).status_code == 403
     assert crm.client.put("/api/ip-guard/settings", json={"enforced": True}, headers=bearer(tok)).status_code == 403
+
+
+def test_a_local_lan_address_is_refused_because_the_server_never_sees_it(crm):
+    """The 17 Dec incident: 192.168.88.49 (the PC's address from ipconfig) was registered, but every request arrives
+    from the office's public address, so the entry could never restrict anyone. It is refused with the reason."""
+    sa = crm.token(SA)
+    uid = exec_id(crm)
+    for bad in ("192.168.88.49", "10.0.0.5", "172.16.4.2", "100.64.1.1", "127.0.0.1", "169.254.3.3", "192.168.0.0/24"):
+        res = sa_call(crm, "POST", f"/users/{uid}/ips", sa, json={"ip": bad})
+        assert res.status_code == 400 and "public IPv4" in res.json()["detail"], (bad, res.text)
+    # IPv4 only, and no range wide enough to let almost anyone in
+    assert sa_call(crm, "POST", f"/users/{uid}/ips", sa, json={"ip": "2001:db8::1"}).status_code == 400
+    assert sa_call(crm, "POST", f"/users/{uid}/ips", sa, json={"ip": "0.0.0.0/0"}).status_code == 400
+    assert sa_call(crm, "POST", f"/users/{uid}/ips", sa, json={"ip": "106.0.0.0/8"}).status_code == 400
+    assert sa_call(crm, "POST", f"/users/{uid}/ips", sa, json={"ip": "106.51.208.0/20"}).status_code == 200
+    state = sa_call(crm, "DELETE", f"/users/{uid}/ips", sa).json()
+    assert next(r for r in state["users"] if r["userId"] == uid)["ips"] == []
+
+
+def test_lan_addresses_are_accepted_when_the_server_itself_is_reached_over_a_lan(crm):
+    sa = crm.token(SA)
+    uid = exec_id(crm)
+    res = crm.client.post(f"/api/ip-guard/users/{uid}/ips", json={"ip": "192.168.1.20"},
+                          headers={**bearer(sa), "x-real-ip": "192.168.1.5"})
+    assert res.status_code == 200, res.text
+    sa_call(crm, "DELETE", f"/users/{uid}/ips", sa)
+
+
+def test_switching_to_another_network_is_refused_at_sign_in_and_ends_the_open_session(crm):
+    sa = crm.token(SA)
+    uid = exec_id(crm)
+    try:
+        assert sa_call(crm, "POST", f"/users/{uid}/ips", sa, json={"ip": OFFICE}).status_code == 200
+        sa_call(crm, "PUT", "/settings", sa, json={"enforced": True})
+        crm.ip_guard._forget()
+        ok = crm.login(EXEC, ip=OFFICE)
+        assert ok.status_code == 200, ok.text
+        tok = ok.json()["access_token"]
+        mobile = "49.37.242.190"   # same laptop, now on a phone hotspot
+        assert crm.client.get("/api/auth/me", headers={**bearer(tok), "x-real-ip": mobile}).status_code == 401
+        res = crm.login(EXEC, ip=mobile)
+        assert res.status_code == 403 and mobile in res.json()["detail"]
+        assert crm.client.get("/api/auth/me", headers={**bearer(tok), "x-real-ip": OFFICE}).status_code == 200
+    finally:
+        sa_call(crm, "PUT", "/settings", sa, json={"enforced": False})
+        sa_call(crm, "DELETE", f"/users/{uid}/ips", sa)
+        crm.ip_guard._forget()

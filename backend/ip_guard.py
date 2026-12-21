@@ -11,7 +11,11 @@ Before the switch is turned on, sign-ins are allowed and each user's last sign-i
 Super Admin can register those addresses with one click first.
 
 The address is the one nginx passes in X-Real-IP (set from the connection, so a browser cannot choose it).
-An entry may be one address or a range in CIDR form (e.g. an office's 203.0.113.0/28).
+An entry is one public IPv4 address or a range in CIDR form (e.g. an office's 203.0.113.0/28, at most a /16).
+The address must be one the server can actually see: a computer's own LAN address (192.168.x.x, 10.x.x.x,
+172.16-31.x.x, as `ipconfig` shows it) or a carrier's internal 100.64.x.x is refused, because every request arrives
+from the office's public address instead and such an entry would never match anyone. (On a server that is itself
+reached over a LAN, so callers arrive with LAN addresses, those addresses are accepted.)
 
 Storage: collection "ipAllowlist", one record per user id:
   {"id", "ips": [{"ip", "label", "addedAt", "addedBy"}], "lastSeenIP", "lastSeenAt", "lastBlockedIP", "lastBlockedAt"}
@@ -37,6 +41,12 @@ ALLOWLIST = "ipAllowlist"
 SETTINGS = "ipGuardSettings"
 EXEMPT_ROLES = ("Super Admin",)
 MAX_IPS_PER_USER = 50
+MIN_PREFIX = 16      # the widest range allowed (/16 = 65,536 addresses); wider would let almost anyone in
+# Addresses no request from the internet ever carries, so registering one restricts nothing
+UNSEEN_NETWORKS = [ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+    "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4",
+)]
 CACHE_SECONDS = 5   # every signed-in request checks: keep the lookups in memory briefly (other workers catch up in 5 s)
 
 router = APIRouter(prefix="/api/ip-guard", tags=["ip-guard"])
@@ -82,13 +92,35 @@ def allowed_ips(user_id: str) -> list:
     return _cached(f"user:{user_id}", lambda: list(_record(user_id).get("ips") or []))
 
 
-def _normalize(entry: str) -> str:
-    """One address or a CIDR range, written the standard way; ValueError when it is neither."""
-    entry = (entry or "").strip()
-    if "/" in entry:
-        net = ipaddress.ip_network(entry, strict=False)
-        return str(net.network_address) if net.num_addresses == 1 else str(net)
-    return str(ipaddress.ip_address(entry))
+def _is_unseen(net) -> bool:
+    return any(net.subnet_of(n) or n.subnet_of(net) for n in UNSEEN_NETWORKS)
+
+
+def _normalize(entry: str, caller_ip: str = "") -> str:
+    """One public IPv4 address or CIDR range, written the standard way; ValueError (with the reason to show the
+    Super Admin) when it is not one. `caller_ip` is the Super Admin's own address as the server sees it: when that
+    is itself a LAN address the server is reached over a LAN, and LAN entries are allowed."""
+    raw = (entry or "").strip()
+    try:
+        net = ipaddress.ip_network(raw, strict=False)
+    except ValueError:
+        raise ValueError(f"'{raw}' is not a valid IPv4 address or range (e.g. 203.0.113.5 or 203.0.113.0/28).")
+    if net.version != 4:
+        raise ValueError(f"'{raw}' is not an IPv4 address. Register the user's public IPv4 address.")
+    if net.prefixlen < MIN_PREFIX:
+        raise ValueError(f"'{raw}' is too wide a range: the widest allowed is /{MIN_PREFIX}.")
+    if _is_unseen(net):
+        try:
+            on_lan = _is_unseen(ipaddress.ip_network(caller_ip))
+        except ValueError:
+            on_lan = False
+        if not on_lan:
+            seen = f" Your own address as the server sees it is {caller_ip}." if caller_ip else ""
+            raise ValueError(
+                f"'{raw}' is a local network address (as shown by ipconfig on the computer). The CRM never sees it: "
+                "every request arrives from the office's or home's public IPv4 address. Register that address "
+                f"instead, e.g. the user's 'Last signed in from' address below.{seen}")
+    return str(net.network_address) if net.num_addresses == 1 else str(net)
 
 
 def _matches(ip: str, entry: str) -> bool:
@@ -200,9 +232,9 @@ def update_settings(req: SettingsUpdate, request: Request, current_user: dict = 
 def add_ip(user_id: str, req: AddIP, request: Request, current_user: dict = Depends(super_admin)):
     user = _user_or_404(user_id, current_user)
     try:
-        ip = _normalize(req.ip)
-    except ValueError:
-        raise HTTPException(status_code=400, detail=f"'{req.ip.strip()}' is not a valid IP address or CIDR range.")
+        ip = _normalize(req.ip, client_ip(request))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     with store.transaction():
         rec = _record(user_id)
         ips = rec.setdefault("ips", [])
@@ -248,7 +280,7 @@ def register_last_seen(request: Request, current_user: dict = Depends(super_admi
             if not rec or rec.get("ips") or not rec.get("lastSeenIP"):
                 continue
             try:
-                ip = _normalize(rec["lastSeenIP"])
+                ip = _normalize(rec["lastSeenIP"], client_ip(request))
             except ValueError:
                 continue
             rec["ips"] = [{"ip": ip, "label": "Last sign-in address", "addedAt": now, "addedBy": by}]
