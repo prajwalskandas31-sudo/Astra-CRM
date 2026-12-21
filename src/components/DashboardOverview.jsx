@@ -32,6 +32,7 @@ const QUICK_ACCESS = [
   { id: 'lead-upload', hint: 'Upload Excel sheets and lead reports' },
   { id: 'lead-history', hint: 'Every lead and who it went to' },
   { id: 'lead-summary', hint: 'Lead pool and pending requests' },
+  { id: 'unassigned-leads', hint: 'Assign uploaded leads, file by file' },
   { id: 'lead-reassignment', hint: 'Move leads between agents' },
   { id: 'sale-approvals', hint: 'Review submitted sales' },
   { id: 'esign-block', hint: 'e-KYC and e-sign status' },

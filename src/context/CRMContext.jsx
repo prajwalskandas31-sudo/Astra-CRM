@@ -688,6 +688,13 @@ export const CRM_FEATURES = [
     description: 'Inspect ingestion history, download batch audit reports, and review deduplication statistics.',
     defaultForRoles: ['Super Admin', 'Admin', 'Manager']
   },
+  {
+    id: 'unassigned-leads',
+    name: 'Unassigned Leads',
+    category: 'Lead Ingestion & Reports',
+    description: 'Open Unassigned Leads under Leads: every unassigned uploaded lead, file-wise, filtered by file and upload date, a page at a time (50 / 100 / 150), and assign one or many to any user picked from a searchable list narrowed by branch, manager, team, employee or executive. Checked by the server too.',
+    defaultForRoles: ['Super Admin']
+  },
 
   // ── Sales & Approvals ──────────────────────────────
   {
@@ -3941,6 +3948,77 @@ export const CRMProvider = ({ children }) => {
     return res.json();
   };
 
+  /** Leads > Unassigned Leads: one page of unassigned leads (file, upload days from..to, search) with the files
+   *  overview: {items, total, files: [{name, count, firstDay, lastDay}], poolTotal}; with idsOnly, {ids, total}. */
+  const fetchUnassignedLeads = async ({ file = '', start = '', end = '', q = '', offset = 0, limit = 50, idsOnly = false } = {}) => {
+    if (!serverSyncActive) {
+      const fileOf = (l) => l.sourceFileName || l.sourceFile || l.batchName || 'Unknown file';
+      const pool = leads.filter(isUnassignedLead);
+      const filesMap = new Map();
+      pool.forEach(l => {
+        const name = fileOf(l);
+        const day = String(l.uploadedAt || '').slice(0, 10);
+        const f = filesMap.get(name) || { name, count: 0, firstDay: day, lastDay: day };
+        f.count += 1;
+        if (day && (!f.firstDay || day < f.firstDay)) f.firstDay = day;
+        if (day > (f.lastDay || '')) f.lastDay = day;
+        filesMap.set(name, f);
+      });
+      const needle = q.trim().toLowerCase();
+      const hits = pool.filter(l => {
+        const day = String(l.uploadedAt || '').slice(0, 10);
+        if (file && fileOf(l) !== file) return false;
+        if ((start || end) && (!day || (start && day < start) || (end && day > end))) return false;
+        return !needle || JSON.stringify(l).toLowerCase().includes(needle);
+      });
+      if (idsOnly) return { ids: hits.map(l => l.id), total: hits.length };
+      const files = [...filesMap.values()].sort((a, b) => (b.lastDay || '').localeCompare(a.lastDay || '') || b.name.localeCompare(a.name));
+      return { items: hits.slice(offset, offset + limit), total: hits.length, files, poolTotal: pool.length };
+    }
+    const query = new URLSearchParams({ file, start, end, q, offset: String(offset), limit: String(limit), ...(idsOnly ? { idsOnly: 'true' } : {}) });
+    const res = await fetch(`${API_BASE_URL}/leads/unassigned?${query}`, { headers: authHeaders() });
+    if (!res.ok) throw new Error(await readErrorDetail(res, `Could not load the unassigned leads (error ${res.status}).`));
+    return res.json();
+  };
+
+  /** Assign picked unassigned leads to one user, 5,000 per call (the server maximum; each re-checked there).
+   *  Returns {assigned, skipped} or {error, assigned, skipped} with what was done before the error. */
+  const assignUnassignedLeads = async (leadIds, targetUserId, onProgress) => {
+    const ids = [...new Set(leadIds)];
+    if (!serverSyncActive) {
+      const result = await granularReassignLeads(ids, targetUserId, onProgress);
+      return result?.error ? { error: result.error, assigned: 0, skipped: 0 } : { assigned: ids.length, skipped: 0 };
+    }
+    let assigned = 0;
+    let skipped = 0;
+    const CHUNK = 5000;   // the server's maximum per call: fewer calls, fewer assignment-file records
+    try {
+      for (let i = 0; i < ids.length; i += CHUNK) {
+        let res;
+        try {
+          res = await fetch(`${API_BASE_URL}/leads/unassigned/assign`, {
+            method: 'POST', headers: authHeaders(), body: JSON.stringify({ leadIds: ids.slice(i, i + CHUNK), targetUserId }),
+          });
+        } catch {
+          return { error: `Could not reach the server after ${assigned.toLocaleString('en-IN')} of ${ids.length.toLocaleString('en-IN')} leads were assigned.`, assigned, skipped };
+        }
+        if (!res.ok) {
+          return { error: await readErrorDetail(res, `The server refused the assignment (error ${res.status}).`), assigned, skipped };
+        }
+        const body = await res.json();
+        assigned += body.assigned || 0;
+        skipped += body.skipped || 0;
+        onProgress?.(Math.min(i + CHUNK, ids.length), ids.length);
+      }
+      return { assigned, skipped };
+    } finally {
+      if (assigned) {
+        syncControlRef.current?.pullNow();   // the new owner's leads come to browsers through the normal sync
+        refreshLeadPool();
+      }
+    }
+  };
+
   /** Whether a number is already a lead or Master Data record (server-side when hosted). */
   const phoneAlreadyKnown = async (phone) => {
     const digits = (p) => String(p ?? '').replace(/[^0-9]/g, '').slice(-10);
@@ -4169,6 +4247,8 @@ export const CRMProvider = ({ children }) => {
       submitLeadRequest,
       fulfillLeadRequest,
       allocateLeadsByLanguage,
+      fetchUnassignedLeads,
+      assignUnassignedLeads,
       syncProblem,
       auditLogsAccess,
       discardLeadRequest,

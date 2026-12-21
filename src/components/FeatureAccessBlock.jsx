@@ -47,7 +47,8 @@ import {
   ShieldAlert,
   MailCheck,
   PackagePlus,
-  CalendarCheck
+  CalendarCheck,
+  Inbox
 } from 'lucide-react';
 
 const FEATURE_ICONS = {
@@ -83,6 +84,7 @@ const FEATURE_ICONS = {
   'surveillance-reports': Eye,
   'register-sale': CheckCircle2,
   'lead-summary': PieChart,
+  'unassigned-leads': Inbox,
   'system-settings': Settings,
   'custom-roles': Shield,
   'feature-access': Key
