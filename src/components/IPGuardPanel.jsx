@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldCheck, ShieldOff, ShieldAlert, Globe, Plus, Trash2, RefreshCw, Search, Power } from 'lucide-react';
 import { backendFetch } from '../services/leegalityService';
 import { confirmAsync } from './ConfirmDialog';
@@ -21,6 +21,8 @@ export function IPGuardPanel({ users = [], showToast }) {
   const [ipInput, setIpInput] = useState('');
   const [labelInput, setLabelInput] = useState('');
   const [query, setQuery] = useState('');
+  const toastRef = useRef(showToast);   // a ref, so a new showToast each render never re-runs the initial load
+  toastRef.current = showToast;
 
   const call = useCallback(async (path = '', options = {}) => {
     setBusy(true);
@@ -31,7 +33,10 @@ export function IPGuardPanel({ users = [], showToast }) {
       setError('');
       return body;
     } catch (e) {
-      setError(e.message || 'Could not reach IP Guard on the server.');
+      const message = e.message || 'Could not reach IP Guard on the server.';
+      setError(message);
+      // A refused change (e.g. a local 192.168.x.x address) is shown next to where the Super Admin is working too
+      if (options.method && options.method !== 'GET') toastRef.current?.(message, 'error');
       return null;
     } finally {
       setBusy(false);
@@ -81,7 +86,10 @@ export function IPGuardPanel({ users = [], showToast }) {
     if (!value) return;
     const body = await call(`/users/${encodeURIComponent(u.id)}/ips`, { method: 'POST', body: JSON.stringify({ ip: value, label: label || '' }) });
     if (body) {
-      showToast?.(`${value} registered for ${u.name}.`, 'success');
+      showToast?.(body.enforced
+        ? `${value} registered for ${u.name}.`
+        : `${value} registered for ${u.name}, but enforcement is OFF: it is not checked until you turn IP Guard ON.`,
+        body.enforced ? 'success' : 'warning');
       setIpInput('');
       setLabelInput('');
     }
@@ -120,7 +128,7 @@ export function IPGuardPanel({ users = [], showToast }) {
           <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
             {state.enforced
               ? 'Users can sign in and work only from an IP registered on their profile. A session moved to another IP is signed out.'
-              : 'Anyone with a valid password can sign in from any IP. Register IPs below, then turn enforcement on.'}
+              : 'Registered IPs are NOT being checked: anyone with a valid password can sign in from any IP. Register IPs below, then turn enforcement on.'}
             {state.updatedAt && <> · Changed {fmt(state.updatedAt)}{state.updatedBy ? ` by ${state.updatedBy}` : ''}</>}
           </div>
         </div>
@@ -135,6 +143,7 @@ export function IPGuardPanel({ users = [], showToast }) {
           <Globe size={12} /> Your IP: <code style={{ color: 'var(--accent-primary)', fontWeight: 700 }}>{state.yourIP || 'unknown'}</code>
         </span>
         <span>· Super Admins are exempt</span>
+        <span>· Register the user's <strong>public</strong> IPv4 address (the "Last signed in from" address), not the 192.168.x.x shown by ipconfig</span>
         {unregistered > 0 && <span style={pill('#f59e0b')}>{unregistered} without an IP</span>}
         <div style={{ flex: 1 }} />
         {lastSeenReady > 0 && (
@@ -211,7 +220,7 @@ export function IPGuardPanel({ users = [], showToast }) {
                   )}
 
                   <form onSubmit={(ev) => { ev.preventDefault(); addIP(u, ipInput, labelInput); }} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                    <input type="text" placeholder="IP or range, e.g. 203.0.113.5 or 203.0.113.0/28" value={ipInput}
+                    <input type="text" placeholder="Public IPv4 or range, e.g. 203.0.113.5 or 203.0.113.0/28" value={ipInput}
                       onChange={e => setIpInput(e.target.value)} style={{ ...inputStyle, flex: '2 1 220px' }} aria-label={`IP for ${u.name}`} />
                     <input type="text" placeholder="Label (optional), e.g. Office" value={labelInput} maxLength={120}
                       onChange={e => setLabelInput(e.target.value)} style={{ ...inputStyle, flex: '1 1 140px' }} aria-label="Label" />
