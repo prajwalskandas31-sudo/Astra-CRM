@@ -903,7 +903,29 @@ def push(req: PushRequest, current_user: dict = Depends(get_current_user)):
                     plain_deletes.append(rid)
                 saved[name].append(rid)
             store.delete_many(name, plain_deletes)
+            _attach_server_copies(viewer, name, policy, rejected[name])
     return {"saved": saved, "rejected": rejected, "cursor": store.cursor()}
+
+
+def _attach_server_copies(viewer: "_Viewer", name: str, policy: Policy, rejections: list) -> None:
+    """Give each refused record the server's copy as this user may see it, read after this request's writes:
+    `current` is the record (redacted like a pull), or null when it is not on the server or not theirs to see.
+    The browser puts back just these records instead of downloading the whole collection again (a full lead
+    list is 16-28 MB for an Admin). `pool` marks an unassigned lead, which a browser that skips the pool drops."""
+    wanted = [r["id"] for r in rejections if isinstance(r.get("id"), str)]
+    if not wanted:
+        return
+    found = store.get_many(name, wanted)
+    for r in rejections:
+        if not isinstance(r.get("id"), str):
+            continue   # no usable id: the browser falls back to a full download
+        doc = found.get(r["id"])
+        owner = policy.owner(doc) if doc is not None and policy.owner else None
+        if doc is None or not viewer.can_read(policy, owner, doc):
+            r["current"] = None
+        else:
+            r["current"] = viewer.present(policy, doc)
+            r["pool"] = name in POOL_COLLECTIONS and owner is None
 
 
 # ==========================================

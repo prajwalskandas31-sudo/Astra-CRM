@@ -381,7 +381,8 @@ export const useServerSync = (collections, { enabled, token, userId, isSuperAdmi
     if (!pending.length) return;
 
     s.pushing = true;
-    let rejectedAny = false;
+    let needFullRestore = false;   // a refusal without the server's copy (an older server, or no usable id)
+    const refused = [];            // [name, rejection with .current]
     let failed = false;
     try {
       const chunks = [];
@@ -412,9 +413,12 @@ export const useServerSync = (collections, { enabled, token, userId, isSuperAdmi
         });
         Object.entries(body.rejected || {}).forEach(([name, list]) => {
           if (list.length) {
-            rejectedAny = true;
             console.warn(`CRM sync: ${list.length} ${name} change(s) refused by the server:`, list[0]?.reason);
             optsRef.current.onRejected?.(name, list);
+            list.forEach(r => {
+              if (typeof r?.id === 'string' && r.id && 'current' in r) refused.push([name, r]);
+              else needFullRestore = true;
+            });
           }
         });
       }
@@ -426,8 +430,50 @@ export const useServerSync = (collections, { enabled, token, userId, isSuperAdmi
       health.current.pushFailed = failed;
       updateProblem();
     }
-    if (rejectedAny) await pull(true);  // put back the server's version of what was refused
+    // Put back the server's version of what was refused: just those records when the server sent them (a full
+    // download was 16-28 MB for an Admin and froze the screen; lead assignment refusals triggered it all day)
+    if (needFullRestore) await pull(true);
+    else if (refused.length) restoreRefused(refused);
     if (s.pushAgain) { s.pushAgain = false; schedulePush(); }
+  };
+
+  /** Refused records -> the server's copy (rejection.current), or gone when it is null / an unassigned lead
+   *  this browser leaves on the server. Baseline and screens both, so the next push does not resend them. */
+  const restoreRefused = (refused) => {
+    const s = state.current;
+    const byName = new Map();
+    refused.forEach(([name, r]) => {
+      const spec = specsRef.current[name];
+      if (!spec) return;
+      const keep = r.current && !(r.pool && spec.skipPool) ? { ...r.current, id: r.id } : null;
+      const baseline = s.baselines[name] || (s.baselines[name] = new Map());
+      if (keep) baseline.set(r.id, toJson(keep)); else baseline.delete(r.id);
+      (byName.get(name) || byName.set(name, new Map()).get(name)).set(r.id, keep);
+    });
+    if (!byName.size) return;
+    markUnrendered();
+    byName.forEach((docs, name) => {
+      const spec = specsRef.current[name];
+      spec.setValue(prev => {
+        if (spec.kind === 'map') {
+          const next = { ...(prev || {}) };
+          docs.forEach((doc, id) => { if (doc) next[id] = doc.value; else delete next[id]; });
+          return next;
+        }
+        const list = Array.isArray(prev) ? prev : [];
+        const left = new Map(docs);
+        const next = [];
+        for (const item of list) {
+          const id = item?.id ?? (item && spec.key ? spec.key(item) : undefined);
+          if (!left.has(id)) { next.push(item); continue; }
+          const doc = left.get(id);
+          left.delete(id);
+          if (doc) next.push(doc);
+        }
+        const added = [...left.values()].filter(Boolean);   // refused deletes of records no longer on screen
+        return added.length ? [...added, ...next] : next;
+      });
+    });
   };
 
   const schedulePush = (delay = PUSH_DEBOUNCE_MS) => {

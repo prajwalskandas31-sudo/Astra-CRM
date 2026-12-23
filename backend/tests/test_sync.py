@@ -411,3 +411,30 @@ def test_research_recommendations_are_admin_only_and_checked(crm, tok):
                 {"buyRate": True}, {"nature": "x" * 201}, {"strikePrice": "x" * 61}):
         assert push(crm, tok["sa"], "researchRecommendations", [{**good, "id": "rr-bad", **bad}])["rejected"]["researchRecommendations"], bad
     assert not push(crm, tok["sa"], "researchRecommendations", [{**good, "sellRate": 2470}])["rejected"]["researchRecommendations"]
+
+
+def test_refused_records_come_back_with_the_server_copy(crm, tok):
+    """A refused change carries the server's current copy, so the browser restores just that record instead of
+    downloading every lead again; a record the user may not see comes back as null (drop it)."""
+    push(crm, tok["sa"], "leads", [lead("r-mine", "usr-3", disposition="New"), lead("r-theirs", "usr-6")])
+    body = push(crm, tok["exec"], "leads", [lead("r-mine", "usr-6", disposition="New"),   # giving it away: refused
+                                            lead("r-theirs", "usr-3")])                     # taking it: refused
+    by_id = {r["id"]: r for r in body["rejected"]["leads"]}
+    assert by_id["r-mine"]["current"]["assignedToId"] == "usr-3" and by_id["r-mine"]["pool"] is False
+    assert by_id["r-theirs"]["current"] is None   # not in the executive's team: not shown, only dropped
+    # a refused delete brings the record back
+    assert push(crm, tok["exec"], "leads", deletes=["r-mine"])["rejected"]["leads"][0]["current"]["id"] == "r-mine"
+
+
+def test_refused_record_copy_is_read_after_the_requests_own_writes(crm, tok):
+    push(crm, tok["sa"], "leads", [lead("r-twice", "usr-3")])
+    body = push(crm, tok["exec"], "leads", [lead("r-twice", "usr-6"), lead("r-twice", "usr-3", disposition="Hot")])
+    assert body["rejected"]["leads"][0]["current"]["disposition"] == "Hot"
+
+
+def test_refused_pool_lead_is_marked(crm, tok):
+    push(crm, tok["sa"], "leads", [lead("r-pool", "unassigned", isUnassigned=True)])
+    # a change even an Admin is refused: a record over MAX_RECORD_CHARS
+    big = lead("r-pool", "unassigned", isUnassigned=True, note="x" * 2_000_000)
+    rejected = push(crm, tok["admin"], "leads", [big])["rejected"]["leads"]
+    assert rejected and rejected[0]["pool"] is True and rejected[0]["current"]["id"] == "r-pool"
