@@ -1798,7 +1798,8 @@ export const CRMProvider = ({ children }) => {
               Object.keys(localStorage)
                 .filter(k => k.startsWith('crm_') && !keep.has(k))
                 .forEach(k => localStorage.removeItem(k));
-              window.location.reload();
+              // The previous account's copy of the records (IndexedDB) goes too; reload only once it is gone
+              clearSyncCache().finally(() => window.location.reload());
             }
           }
           return true;
@@ -2162,6 +2163,7 @@ export const CRMProvider = ({ children }) => {
 
   const purgeAllData = () => {
     dropPendingCache();
+    clearSyncCache();
     localStorage.removeItem('crm_leads');
     localStorage.removeItem('crm_assignment_instances');
     localStorage.removeItem('crm_master_records');
