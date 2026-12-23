@@ -13,6 +13,7 @@ import { buildPaidClient, defaultSegmentsForService, disableTelegram, isTenureOv
 import { API_BASE_URL, isBackendEnabled, isBackendAuthoritative, readErrorDetail } from '../services/backendConfig';
 import { isUnassignedLead } from '../lib/teamScope';
 import { useServerSync } from '../services/serverSync';
+import { clearSyncCache } from '../services/syncCache';
 import { installAuditHooks, logSignOut } from '../services/auditClient';
 import { eSignBlockReason, REJECTED_DISPOSITION } from '../lib/clientInfoLock';
 
@@ -1553,6 +1554,8 @@ export const CRMProvider = ({ children }) => {
   }, {
     enabled: serverSyncActive && !!authUser,
     token: authToken,
+    // Keys this browser's copy of the data: a role change means a different view, so a fresh download
+    userId: authUser?.id ? `${authUser.id}:${syncRole || ''}` : null,
     isSuperAdmin: isSyncSuperAdmin,
     controlRef: syncControlRef,
   });
@@ -1909,6 +1912,7 @@ export const CRMProvider = ({ children }) => {
 
   const handleLogout = () => {
     logSignOut();   // recorded in Audit Logs (sent before the token is forgotten)
+    clearSyncCache();   // this browser's copy of the records goes too: someone else may sign in here next
     setAuthUser(null);
     setAuthToken('');
     setCurrentUser(null);

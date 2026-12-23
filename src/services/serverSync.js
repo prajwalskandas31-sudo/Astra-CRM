@@ -8,17 +8,23 @@
  *    server-confirmed version (and the ids that disappeared, as deletes)
  * The server decides per record who may see and change what; anything it rejects is reverted by
  * re-downloading the collection.
+ * On open, the screens fill from this browser's copy of the last sync (syncCache.js) when there is one, and
+ * the first pull only asks for what changed since; the full download is the fallback and the safety re-download.
  */
 import { useEffect, useRef, useState } from 'react';
 import { API_BASE_URL } from './backendConfig';
+import { appendDeltaSync, cacheKey, loadSyncCache, saveFullSync } from './syncCache';
 
 const POLL_MS = 5000;
 const HIDDEN_POLL_MS = 30000;
-const FULL_RESYNC_MS = 10 * 60 * 1000;
-// The safety re-download reads every record again (a second of frozen screen with 120,000 leads), so it waits
-// until the tab is in the background or the user has stopped touching it; after FULL_RESYNC_MAX_MS it runs anyway
+// The safety re-download reads every record again (16-28 MB for an Admin, and seconds of frozen screen while
+// 160,000 leads are compared), so it waits until the tab is in the background or the user has stopped touching
+// it; after FULL_RESYNC_MAX_MS it runs anyway. Every 10 minutes was too often: on 22 Dec 2026 prod served 4,916
+// full downloads (2.6 GB), and each one froze that user's screen. Edits, deletes and reassignments arrive with
+// the pulls in between; the re-download only catches team and permission changes.
+const FULL_RESYNC_MS = 60 * 60 * 1000;
 const IDLE_MS = 60 * 1000;
-const FULL_RESYNC_MAX_MS = 60 * 60 * 1000;
+const FULL_RESYNC_MAX_MS = 4 * 60 * 60 * 1000;
 const PUSH_DEBOUNCE_MS = 600;
 const RENDER_WAIT_MS = 10000;         // longest a push waits for the screens to take in a pull
 const MASS_DELETE_MIN = 200;          // deleting more than this many records of one list
@@ -102,12 +108,13 @@ const fromDocs = (spec, docs) => {
  *   defaultIds: demo records that are never uploaded; defaults (maps): values for keys the server lacks
  *   skipPool: leave the records with no owner (the unassigned lead pool, 100,000+ after a bulk upload) on the
  *     server; screens read their counts from /api/leads/pool instead
- * @param options {enabled, token, isSuperAdmin, onRejected(name, rejections), controlRef}
+ * @param options {enabled, token, userId, isSuperAdmin, onRejected(name, rejections), controlRef}
  *   controlRef.current is set to {pullNow()} so a screen can fetch a server-side change right away
+ *   userId: the signed-in user; keys this browser's copy of the data (none is kept without it)
  * @returns {loaded, problem}: loaded once the first full download is applied; problem is a short text while
  *   this browser cannot load from or save to the server (shown to the user, so a change is never lost silently)
  */
-export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRejected, controlRef }) => {
+export const useServerSync = (collections, { enabled, token, userId, isSuperAdmin, onRejected, controlRef }) => {
   const specsRef = useRef(collections);
   specsRef.current = collections;
   // Counts renders: specsRef holds the values of the latest render, so a render after a pull means the screens
@@ -135,6 +142,7 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
   const names = Object.keys(collections);
   const namesKey = names.join(',');
   const skipPoolKey = names.filter(n => collections[n].skipPool).join(',');
+  const localKey = userId ? cacheKey(userId, namesKey, skipPoolKey) : null;
 
   const headers = () => ({ 'Content-Type': 'application/json', Authorization: `Bearer ${optsRef.current.token}` });
 
@@ -277,14 +285,27 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
         return;
       }
       if (!res.ok) { health.current.pullFailures += 1; return; }
-      const body = await res.json();
+      // The raw bytes are kept for this browser's copy: a full download as a Blob (no second 160 MB string)
+      const blob = full ? await res.blob() : null;
+      const text = full ? null : await res.text();
+      const body = JSON.parse(full ? await blob.text() : text);
       health.current.pullFailures = 0;
       if (!body.full && isNewEpoch(body.epoch)) {
         // Reset while this tab was open: reload everything from the server before pushing anything
         s.needFull = true;
         return;
       }
+      const from = s.cursor;
       applyPull(body);
+      const key = s.localKey;
+      if (key && state.current === s) {
+        if (body.full) saveFullSync(key, blob, body.cursor, body.epoch);
+        else {
+          const changed = Object.values(body.collections || {}).some(c => c.items?.length || c.deleted?.length);
+          // Nothing for this user since `from`: only the stored cursor moves on (no entry is added)
+          if (changed || body.cursor !== from) appendDeltaSync(key, from, body.cursor, changed ? text : null);
+        }
+      }
       if (full && !s.ready) {
         s.ready = true;
         setLoaded(true);
@@ -417,12 +438,41 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
   // Start, poll, and periodically re-download everything (picks up team changes)
   useEffect(() => {
     if (!enabled || !token) return undefined;
-    state.current = { cursor: 0, baselines: {}, ready: false, pushing: false, pushAgain: false, pulling: false };
+    const s0 = { cursor: 0, baselines: {}, ready: false, pushing: false, pushAgain: false, pulling: false, localKey };
+    state.current = s0;
     health.current = { pullFailures: 0, pushFailed: false, startedAt: Date.now() };
     setLoaded(false);
     setProblem('');
     if (controlRef) controlRef.current = { pullNow: () => pull(false) };
-    pull(true);
+    // This browser's copy first (seconds), then only what changed since it; with no usable copy, the full download.
+    // `pulling` stays set meanwhile, so the first tick does not start a full download alongside.
+    const start = async () => {
+      if (localKey) {
+        s0.pulling = true;
+        try {
+          const cached = await loadSyncCache(localKey);
+          if (s0.stopped || state.current !== s0) return;   // signed out or switched user meanwhile
+          if (cached && cached.epoch === storedEpoch()) {
+            try {
+              applyPull(cached.full);
+              cached.deltas.forEach(applyPull);
+              s0.cursor = cached.cursor;
+              s0.ready = true;
+              setLoaded(true);
+              schedulePush(0);
+            } catch (e) {
+              console.warn('CRM sync: local copy unusable; downloading from the server', e);
+              s0.baselines = {};
+              s0.cursor = 0;
+            }
+          }
+        } finally {
+          s0.pulling = false;
+        }
+      }
+      if (!s0.stopped && state.current === s0) await pull(!s0.ready);
+    };
+    start();
     let lastFull = Date.now();
     let lastInput = Date.now();
     const onInput = () => { lastInput = Date.now(); };
@@ -453,6 +503,9 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
     const onVisible = () => { if (!document.hidden) pull(false); };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      // A pull still on its way (e.g. at sign-out) must not store its records after the cache was cleared
+      s0.localKey = null;
+      s0.stopped = true;
       if (controlRef) controlRef.current = null;
       setProblem('');
       clearTimeout(timer);
@@ -460,7 +513,7 @@ export const useServerSync = (collections, { enabled, token, isSuperAdmin, onRej
       document.removeEventListener('visibilitychange', onVisible);
       inputEvents.forEach(e => window.removeEventListener(e, onInput, { capture: true }));
     };
-  }, [enabled, token, namesKey]);
+  }, [enabled, token, namesKey, localKey]);
 
   // Push shortly after any synced state changes
   const values = names.map(n => collections[n].value);
