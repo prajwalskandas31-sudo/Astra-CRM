@@ -17,11 +17,14 @@ import { appendDeltaSync, cacheKey, loadSyncCache, saveFullSync } from './syncCa
 
 const POLL_MS = 5000;
 const HIDDEN_POLL_MS = 30000;
-const FULL_RESYNC_MS = 10 * 60 * 1000;
-// The safety re-download reads every record again (a second of frozen screen with 120,000 leads), so it waits
-// until the tab is in the background or the user has stopped touching it; after FULL_RESYNC_MAX_MS it runs anyway
+// The safety re-download reads every record again (16-28 MB for an Admin, and seconds of frozen screen while
+// 160,000 leads are compared), so it waits until the tab is in the background or the user has stopped touching
+// it; after FULL_RESYNC_MAX_MS it runs anyway. Every 10 minutes was too often: on 22 Dec 2026 prod served 4,916
+// full downloads (2.6 GB), and each one froze that user's screen. Edits, deletes and reassignments arrive with
+// the pulls in between; the re-download only catches team and permission changes.
+const FULL_RESYNC_MS = 60 * 60 * 1000;
 const IDLE_MS = 60 * 1000;
-const FULL_RESYNC_MAX_MS = 60 * 60 * 1000;
+const FULL_RESYNC_MAX_MS = 4 * 60 * 60 * 1000;
 const PUSH_DEBOUNCE_MS = 600;
 const RENDER_WAIT_MS = 10000;         // longest a push waits for the screens to take in a pull
 const MASS_DELETE_MIN = 200;          // deleting more than this many records of one list
