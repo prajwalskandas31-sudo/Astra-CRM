@@ -6,6 +6,7 @@ import { ConfirmDialogHost } from './components/ConfirmDialog';
 import { LoginDisclaimerModal } from './components/LoginDisclaimerModal';
 import { ServiceSuspendedScreen, useServiceSuspension } from './components/ServiceSuspendedScreen';
 import { Navbar } from './components/Navbar';
+import { NewVersionBar } from './components/NewVersionBar';
 import { Sidebar, ALL_TAB_IDS, buildNavTree, QUICK_ACCESS_ONLY_PAGES } from './components/Sidebar';
 
 class ErrorBoundary extends React.Component {
@@ -372,6 +373,7 @@ const AppContent = () => {
           onOpenESignModal={openLeegalityForSale}
         />
         <main className="page-body">
+          <NewVersionBar paused={!!syncProblem} />
           {/* Never let a change look saved when it is not: shown while this browser cannot load from or save to the server */}
           {syncProblem && (
             <div role="status" aria-live="polite" style={{
