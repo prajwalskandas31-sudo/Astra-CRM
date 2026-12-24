@@ -17,6 +17,9 @@ import { clearSyncCache } from '../services/syncCache';
 import { installAuditHooks, logSignOut } from '../services/auditClient';
 import { eSignBlockReason, REJECTED_DISPOSITION } from '../lib/clientInfoLock';
 
+// The 401 text for a token that ran out (get_current_user in backend/auth.py)
+const SESSION_EXPIRED = 'Invalid or expired authentication token';
+
 // Which crm_* keys this browser held before the app wrote anything (the server import needs to know
 // whether local data is real or just defaults saved on first render).
 export const MAX_COMPANY_ASSETS = 10;
@@ -1684,7 +1687,9 @@ export const CRMProvider = ({ children }) => {
         if (cancelled) return;
         if (!res.ok) {
           const detail = res.status === 401 ? await res.json().then(b => b?.detail || '').catch(() => '') : '';
-          handleLogout();
+          // Server restarting (5xx) is no reason to delete the copy either; IP Guard, a revoked session or a
+          // disabled account is
+          if (detail === SESSION_EXPIRED || res.status >= 500) endSession(); else handleLogout();
           if (/IP address/i.test(detail)) setLoginError(detail);   // IP Guard: tell the user why
           return;
         }
@@ -1912,8 +1917,15 @@ export const CRMProvider = ({ children }) => {
   };
 
   const handleLogout = () => {
-    logSignOut();   // recorded in Audit Logs (sent before the token is forgotten)
     clearSyncCache();   // this browser's copy of the records goes too: someone else may sign in here next
+    endSession();
+  };
+
+  // Sign out but keep this browser's copy of the records. Only for a session that ran out (10 hours, so every
+  // night): the same person signing in again then fetches just the changes. Deleting it here made each morning's
+  // first sign-in a full download (24 Dec 2026: 138 of 208). A different account signing in still deletes it.
+  const endSession = () => {
+    logSignOut();   // recorded in Audit Logs (sent before the token is forgotten)
     setAuthUser(null);
     setAuthToken('');
     setCurrentUser(null);
@@ -1929,7 +1941,7 @@ export const CRMProvider = ({ children }) => {
   useEffect(() => {
     const onEnded = (e) => {
       if (!localStorage.getItem('crm_token')) return;
-      handleLogout();
+      if (e.detail === SESSION_EXPIRED) endSession(); else handleLogout();
       if (e.detail) setLoginError(e.detail);
     };
     window.addEventListener('crm-session-ended', onEnded);
