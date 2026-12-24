@@ -3,8 +3,9 @@ import { ShieldCheck, ShieldOff, ShieldAlert, Globe, Plus, Trash2, RefreshCw, Se
 import { backendFetch } from '../services/leegalityService';
 import { confirmAsync } from './ConfirmDialog';
 
-// IP Guard Management, kept on the server (backend/ip_guard.py). With enforcement on, a user may sign in and use
-// the CRM only from an address registered here; the Super Admin is never checked.
+// IP Guard Management, kept on the server (backend/ip_guard.py). A user with a registered address may sign in and
+// use the CRM only from it, at once; the switch decides whether users with NO address are blocked too. The Super
+// Admin is never checked.
 const fmt = (iso) => (iso ? new Date(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`)
   .toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 
@@ -72,13 +73,13 @@ export function IPGuardPanel({ users = [], showToast }) {
       const warn = unregistered
         ? `${unregistered} active user${unregistered === 1 ? ' has' : 's have'} no registered IP and will be refused at once (signed out if online). `
         : '';
-      if (!(await confirmAsync(`${warn}Turn IP Guard ON? Only registered IPs will be able to sign in and use the CRM. The Super Admin is never blocked.`,
+      if (!(await confirmAsync(`${warn}Block every user who has no registered IP? Users with an IP are already restricted to it. The Super Admin is never blocked.`,
         { danger: unregistered > 0, confirmLabel: 'Turn ON' }))) return;
-    } else if (!(await confirmAsync('Turn IP Guard OFF? Every user will be able to sign in from any IP.', { danger: true, confirmLabel: 'Turn OFF' }))) {
+    } else if (!(await confirmAsync('Stop blocking users who have no registered IP? They will be able to sign in from any IP. Users with a registered IP stay restricted to it.', { danger: true, confirmLabel: 'Turn OFF' }))) {
       return;
     }
     const body = await call('/settings', { method: 'PUT', body: JSON.stringify({ enforced: !state.enforced }) });
-    if (body) showToast?.(`IP Guard is now ${body.enforced ? 'ON' : 'OFF'}.`, body.enforced ? 'success' : 'info');
+    if (body) showToast?.(body.enforced ? 'Users with no registered IP are now blocked.' : 'Users with no registered IP can sign in from anywhere again.', body.enforced ? 'success' : 'info');
   };
 
   const addIP = async (u, ip, label) => {
@@ -86,10 +87,7 @@ export function IPGuardPanel({ users = [], showToast }) {
     if (!value) return;
     const body = await call(`/users/${encodeURIComponent(u.id)}/ips`, { method: 'POST', body: JSON.stringify({ ip: value, label: label || '' }) });
     if (body) {
-      showToast?.(body.enforced
-        ? `${value} registered for ${u.name}.`
-        : `${value} registered for ${u.name}, but enforcement is OFF: it is not checked until you turn IP Guard ON.`,
-        body.enforced ? 'success' : 'warning');
+      showToast?.(`${value} registered. ${u.name} can now sign in only from their registered IP(s); a session elsewhere is signed out.`, 'success');
       setIpInput('');
       setLabelInput('');
     }
@@ -97,7 +95,7 @@ export function IPGuardPanel({ users = [], showToast }) {
 
   const removeIP = async (u, ip) => {
     const all = ip === undefined;
-    if (!(await confirmAsync(all ? `Remove ALL registered IPs for ${u.name}?${state.enforced ? ' They will be blocked until a new IP is registered.' : ''}`
+    if (!(await confirmAsync(all ? `Remove ALL registered IPs for ${u.name}?${state.enforced ? ' They will be blocked until a new IP is registered.' : ' They will be able to sign in from any IP.'}`
       : `Remove ${ip} for ${u.name}?`, { danger: true, confirmLabel: 'Remove' }))) return;
     const qs = all ? '' : `?ip=${encodeURIComponent(ip)}`;
     const body = await call(`/users/${encodeURIComponent(u.id)}/ips${qs}`, { method: 'DELETE' });
@@ -123,12 +121,13 @@ export function IPGuardPanel({ users = [], showToast }) {
         {state.enforced ? <ShieldCheck size={20} color="#10b981" /> : <ShieldAlert size={20} color="#f59e0b" />}
         <div style={{ flex: 1, minWidth: '220px' }}>
           <div style={{ fontWeight: 700, fontSize: '0.88rem', color: 'var(--text-primary)' }}>
-            Enforcement is {state.enforced ? 'ON' : 'OFF'}
+            Block users with no IP: {state.enforced ? 'ON' : 'OFF'}
           </div>
           <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+            Users with a registered IP can sign in and work only from it, as soon as it is added; a session moved to another IP is signed out.{' '}
             {state.enforced
-              ? 'Users can sign in and work only from an IP registered on their profile. A session moved to another IP is signed out.'
-              : 'Registered IPs are NOT being checked: anyone with a valid password can sign in from any IP. Register IPs below, then turn enforcement on.'}
+              ? 'Users with no registered IP are refused.'
+              : 'Users with no registered IP can still sign in from anywhere. Register everyone\'s IP, then turn this on.'}
             {state.updatedAt && <> · Changed {fmt(state.updatedAt)}{state.updatedBy ? ` by ${state.updatedBy}` : ''}</>}
           </div>
         </div>
@@ -191,7 +190,7 @@ export function IPGuardPanel({ users = [], showToast }) {
                   </div>
                 </div>
                 <span style={status}>
-                  {r.ips.length ? `${r.ips.length} IP${r.ips.length > 1 ? 's' : ''}` : (state.enforced ? 'No IP · Blocked' : 'No IP')}
+                  {r.ips.length ? `Restricted · ${r.ips.length} IP${r.ips.length > 1 ? 's' : ''}` : (state.enforced ? 'No IP · Blocked' : 'No IP · Not restricted')}
                 </span>
               </button>
 
@@ -199,7 +198,7 @@ export function IPGuardPanel({ users = [], showToast }) {
                 <div style={{ padding: '12px 14px', borderTop: '1px solid var(--border-subtle)', background: 'var(--bg-app)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   {r.ips.length === 0 ? (
                     <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                      No IP registered. {state.enforced ? 'This user cannot sign in until one is added.' : 'This user will be blocked once enforcement is on.'}
+                      No IP registered. {state.enforced ? 'This user cannot sign in until one is added.' : 'This user can sign in from any IP until one is added.'}
                     </div>
                   ) : r.ips.map(e => (
                     <div key={e.ip} style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '6px 10px', background: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)', fontSize: '0.78rem' }}>

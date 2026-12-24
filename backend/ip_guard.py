@@ -4,11 +4,14 @@ Checked on the server, so no browser can skip it:
   * at sign-in (POST /api/auth/login): a correct password from an unregistered address is refused, and
   * on every signed-in request (auth.get_current_user): a session carried to another address ends.
 
-While enforcement is on, every user except the Super Admin needs at least one registered address; a user with
-none is refused. The Super Admin (and the vendor's dev owner) is never checked, so the people who manage
-the register can always get in to fix it. Enforcement is a switch in System Settings > IP Guard Management.
-Before the switch is turned on, sign-ins are allowed and each user's last sign-in address is kept, so the
-Super Admin can register those addresses with one click first.
+A user with at least one registered address is ALWAYS restricted to it, from the moment it is registered: the
+Super Admin assigning an IP is what restricts that user (on 22 Dec 2026 an IP was registered while the switch
+was off, and the user still signed in from another network, which is not what anyone expects).
+The switch in System Settings > IP Guard Management ("Enforcement") decides only the users with NO registered
+address: off, they may sign in from anywhere (and their last sign-in address is kept, so the Super Admin can
+register it with one click); on, they are refused until an address is registered.
+The Super Admin (and the vendor's dev owner) is never checked, so the people who manage the register can always
+get in to fix it.
 
 The address is the one nginx passes in X-Real-IP (set from the connection, so a browser cannot choose it).
 An entry is one public IPv4 address or a range in CIDR form (e.g. an office's 203.0.113.0/28, at most a /16).
@@ -135,9 +138,12 @@ def _matches(ip: str, entry: str) -> bool:
 
 def blocked_reason(user: dict, ip: str) -> Optional[str]:
     """Why this user may not use the CRM from `ip` right now, or None when they may."""
-    if not enforced() or exempt(user):
+    if exempt(user):
         return None
-    if ip and any(_matches(ip, e.get("ip", "")) for e in allowed_ips(user["id"])):
+    entries = allowed_ips(user["id"])
+    if not entries and not enforced():
+        return None   # no address registered and the switch is off: not restricted yet
+    if ip and any(_matches(ip, e.get("ip", "")) for e in entries):
         return None
     return (f"Access denied: your IP address ({ip or 'unknown'}) is not registered for this account. "
             "Ask the Super Admin to register it in IP Guard Management.")

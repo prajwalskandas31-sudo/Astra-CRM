@@ -120,3 +120,30 @@ def test_switching_to_another_network_is_refused_at_sign_in_and_ends_the_open_se
         sa_call(crm, "PUT", "/settings", sa, json={"enforced": False})
         sa_call(crm, "DELETE", f"/users/{uid}/ips", sa)
         crm.ip_guard._forget()
+
+
+def test_a_registered_ip_restricts_the_user_even_with_the_switch_off(crm):
+    """The 22 Dec incident: 106.51.209.168 was registered for a user while the switch was off, and she then signed in
+    from another network (223.181.119.19). Registering an IP now restricts that user at once; the switch only decides
+    whether users with NO registered IP are blocked."""
+    sa = crm.token(SA)
+    uid = exec_id(crm)
+    office, other = "106.51.209.168", "223.181.119.19"
+    try:
+        assert sa_call(crm, "GET", "", sa).json()["enforced"] is False
+        ok = crm.login(EXEC, ip=other)                       # nothing registered yet: anywhere is fine
+        assert ok.status_code == 200
+        tok = ok.json()["access_token"]
+        assert sa_call(crm, "POST", f"/users/{uid}/ips", sa, json={"ip": office}).status_code == 200
+        crm.ip_guard._forget()
+        res = crm.login(EXEC, ip=other)                      # another network: refused, switch still off
+        assert res.status_code == 403 and other in res.json()["detail"]
+        moved = crm.client.get("/api/auth/me", headers={**bearer(tok), "x-real-ip": other})
+        assert moved.status_code == 401                      # the open session on the other network ends
+        assert crm.login(EXEC, ip=office).status_code == 200  # the registered office address works
+        # Other users with no registered IP are untouched while the switch is off
+        assert crm.login("abhinaya.m@company.com", ip=other).status_code == 200
+    finally:
+        sa_call(crm, "DELETE", f"/users/{uid}/ips", sa)
+        crm.ip_guard._forget()
+    assert crm.login(EXEC, ip=other).status_code == 200      # IP removed: unrestricted again
